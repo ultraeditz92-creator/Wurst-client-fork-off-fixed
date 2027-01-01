@@ -1,0 +1,1196 @@
+diff --git a/src/main/java/net/wurstclient/clickgui/screens/TargetPickerScreen.java b/src/main/java/net/wurstclient/clickgui/screens/TargetPickerScreen.java
+new file mode 100644
+index 0000000..d9a81f0
+--- /dev/null
++++ b/src/main/java/net/wurstclient/clickgui/screens/TargetPickerScreen.java
+@@ -0,0 +1,114 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0).
++ */
++package net.wurstclient.clickgui.screens;
++
++import java.util.List;
++import java.util.Set;
++
++import net.minecraft.client.gui.GuiGraphics;
++import net.minecraft.client.gui.components.Button;
++import net.minecraft.client.gui.screens.Screen;
++import net.minecraft.network.chat.Component;
++import net.minecraft.util.CommonColors;
++import net.wurstclient.WurstClient;
++import net.wurstclient.hacks.TestAimHack;
++
++public final class TargetPickerScreen extends Screen
++{
++	private static final int COLUMNS = 3;
++	private int page;
++	
++	public TargetPickerScreen()
++	{
++		super(Component.literal(""));
++	}
++	
++	@Override
++	public void init()
++	{
++		TestAimHack aim = WurstClient.INSTANCE.getHax().testAimHack;
++		Set<String> selected = aim.getTargetNames();
++		
++		String self = minecraft.player.getName().getString();
++		List<String> names = minecraft.player.connection.getOnlinePlayers()
++			.stream().map(info -> info.getProfile().name())
++			.filter(name -> !name.equalsIgnoreCase(self))
++			.sorted(String.CASE_INSENSITIVE_ORDER).toList();
++		
++		int rows = Math.max(1, (height - 90) / 22);
++		int perPage = rows * COLUMNS;
++		int pages = Math.max(1, (names.size() + perPage - 1) / perPage);
++		page = Math.clamp(page, 0, pages - 1);
++		int buttonWidth = Math.min(120, (width - 20) / COLUMNS - 4);
++		int left = (width - COLUMNS * (buttonWidth + 4)) / 2;
++		
++		int end = Math.min(names.size(), (page + 1) * perPage);
++		for(int i = page * perPage; i < end; i++)
++		{
++			String name = names.get(i);
++			String key = name.toLowerCase();
++			int cell = i - page * perPage;
++			String label =
++				selected.contains(key) ? "\u00a7a[x] " + name : "[ ] " + name;
++			
++			addRenderableWidget(
++				Button.builder(Component.literal(label), b -> toggle(key))
++					.bounds(left + cell % COLUMNS * (buttonWidth + 4),
++						36 + cell / COLUMNS * 22, buttonWidth, 20)
++					.build());
++		}
++		
++		int y = height - 30;
++		addRenderableWidget(
++			Button.builder(Component.literal("<"), b -> turnPage(-1))
++				.bounds(width / 2 - 154, y, 40, 20).build());
++		addRenderableWidget(Button
++			.builder(Component.literal("Clear (everything)"), b -> clear())
++			.bounds(width / 2 - 110, y, 110, 20).build());
++		addRenderableWidget(
++			Button.builder(Component.literal("Done"), b -> onClose())
++				.bounds(width / 2 + 4, y, 100, 20).build());
++		addRenderableWidget(
++			Button.builder(Component.literal(">"), b -> turnPage(1))
++				.bounds(width / 2 + 108, y, 40, 20).build());
++	}
++	
++	private void toggle(String name)
++	{
++		TestAimHack aim = WurstClient.INSTANCE.getHax().testAimHack;
++		Set<String> selected = aim.getTargetNames();
++		if(!selected.remove(name))
++			selected.add(name);
++		aim.setTargetNames(selected);
++		rebuildWidgets();
++	}
++	
++	private void clear()
++	{
++		WurstClient.INSTANCE.getHax().testAimHack.setTargetNames(Set.of());
++		rebuildWidgets();
++	}
++	
++	private void turnPage(int delta)
++	{
++		page += delta;
++		rebuildWidgets();
++	}
++	
++	@Override
++	public void render(GuiGraphics graphics, int mouseX, int mouseY,
++		float partialTicks)
++	{
++		super.render(graphics, mouseX, mouseY, partialTicks);
++		graphics.drawCenteredString(font,
++			"TestAim targets (none selected = everything)", width / 2, 14,
++			CommonColors.WHITE);
++	}
++	
++	@Override
++	public boolean isPauseScreen()
++	{
++		return false;
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
+index d8a0ee1..664e9ca 100644
+--- a/src/main/java/net/wurstclient/hack/HackList.java
++++ b/src/main/java/net/wurstclient/hack/HackList.java
+@@ -174,6 +174,8 @@ public final class HackList implements UpdateListener
+ 	public final SpeedNukerHack speedNukerHack = new SpeedNukerHack();
+ 	public final SpiderHack spiderHack = new SpiderHack();
+ 	public final StepHack stepHack = new StepHack();
++	public final TargetPickerHack targetPickerHack = new TargetPickerHack();
++	public final TestAimHack testAimHack = new TestAimHack();
+ 	public final TemplateToolHack templateToolHack = new TemplateToolHack();
+ 	public final ThrowHack throwHack = new ThrowHack();
+ 	public final TillauraHack tillauraHack = new TillauraHack();
+diff --git a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
+index 21b0edf..104b636 100644
+--- a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
++++ b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
+@@ -25,6 +25,10 @@ import net.minecraft.world.level.block.Blocks;
+ import net.minecraft.world.level.block.RespawnAnchorBlock;
+ import net.minecraft.world.phys.AABB;
+ import net.minecraft.world.phys.Vec3;
++import com.mojang.blaze3d.platform.InputConstants;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.text.WText;
++import java.util.List;
+ import net.wurstclient.Category;
+ import net.wurstclient.SearchTags;
+ import net.wurstclient.events.UpdateListener;
+@@ -66,6 +70,40 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 	private final SwingHandSetting swingHand =
+ 		new SwingHandSetting(this, SwingHand.CLIENT);
+ 	
++	private final SliderSetting minHealth = new SliderSetting(
++		"Pause below health", 4, 0, 10, 0.5,
++		ValueDisplay.DECIMAL.withSuffix(" hearts"));
++	
++	private final CheckboxSetting keyPressOnly = new CheckboxSetting(
++		"Single anchor on key press", true);
++	
++	private final TextFieldSetting triggerKey = new TextFieldSetting(
++		"Trigger key", WText.literal(
++			"A keyboard key name, e.g. key.keyboard.left.shift or key.keyboard.v"),
++		"key.keyboard.left.shift", AnchorAuraHack::isKeyboardKey);
++	
++	private final SliderSetting placeWait = new SliderSetting(
++		"Delay before placing", 0.1, 0, 2, 0.05, ValueDisplay.DECIMAL.withSuffix(" s"));
++	
++	private final SliderSetting chargeWait = new SliderSetting(
++		"Delay before charging", 0.2, 0, 2, 0.05, ValueDisplay.DECIMAL.withSuffix(" s"));
++	
++	private final SliderSetting slotWait = new SliderSetting(
++		"Delay before slot switch", 0.1, 0, 2, 0.05, ValueDisplay.DECIMAL.withSuffix(" s"));
++	
++	private final SliderSetting igniteWait = new SliderSetting(
++		"Delay before igniting", 0.3, 0, 2, 0.05, ValueDisplay.DECIMAL.withSuffix(" s"));
++	
++	private final SliderSetting igniteSlot = new SliderSetting("Ignite slot",
++		1, 1, 9, 1, ValueDisplay.INTEGER);
++	
++	private Stage stage;
++	private BlockPos anchorPos;
++	private int waitTicks;
++	
++	private boolean keyWasDown;
++	private int pendingTicks;
++	
+ 	private final TakeItemsFromSetting takeItemsFrom =
+ 		TakeItemsFromSetting.withoutHands(this, TakeItemsFrom.INVENTORY);
+ 	
+@@ -78,11 +116,19 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		
+ 		setCategory(Category.COMBAT);
+ 		addSetting(range);
++		addSetting(keyPressOnly);
++		addSetting(triggerKey);
++		addSetting(placeWait);
++		addSetting(chargeWait);
++		addSetting(slotWait);
++		addSetting(igniteWait);
++		addSetting(igniteSlot);
+ 		addSetting(autoPlace);
+ 		addSetting(checkLOS);
+ 		addSetting(faceTarget);
+ 		addSetting(swingHand);
+ 		addSetting(takeItemsFrom);
++		addSetting(minHealth);
+ 		
+ 		entityFilters.forEach(this::addSetting);
+ 	}
+@@ -90,6 +136,10 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 	@Override
+ 	protected void onEnable()
+ 	{
++		// a key that is already held doesn't count as a new press
++		keyWasDown = true;
++		pendingTicks = 0;
++		stage = null;
+ 		EVENTS.add(UpdateListener.class, this);
+ 	}
+ 	
+@@ -107,6 +157,22 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		{
+ 			ChatUtils.error("Respawn anchors don't explode in this dimension.");
+ 			setEnabled(false);
++			return;
++		}
++		
++		// without a totem, stop before your own explosion can finish you
++		if(!MC.player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)
++			&& MC.player.getHealth()
++				+ MC.player.getAbsorptionAmount() <= minHealth.getValueF() * 2)
++		{
++			stage = null;
++			return;
++		}
++		
++		if(keyPressOnly.isChecked())
++		{
++			runSequence();
++			return;
+ 		}
+ 		
+ 		ArrayList<BlockPos> anchors = getNearbyAnchors();
+@@ -151,6 +217,157 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		}
+ 	}
+ 	
++	private static boolean isKeyboardKey(String name)
++	{
++		try
++		{
++			return InputConstants.getKey(name)
++				.getType() == InputConstants.Type.KEYSYM;
++			
++		}catch(IllegalArgumentException e)
++		{
++			return false;
++		}
++	}
++	
++	/**
++	 * Returns true once per key press. While sneaking, right-clicking doesn't
++	 * use an anchor, so the press is held until sneaking ends.
++	 */
++	private boolean consumeKeyPress()
++	{
++		int code = InputConstants.getKey(triggerKey.getValue()).getValue();
++		boolean down = MC.screen == null
++			&& InputConstants.isKeyDown(MC.getWindow(), code);
++		
++		if(down && !keyWasDown)
++			pendingTicks = 40;
++		keyWasDown = down;
++		
++		if(pendingTicks <= 0 || MC.screen != null)
++			return false;
++		
++		pendingTicks--;
++		if(isSneaking())
++			return false;
++		
++		pendingTicks = 0;
++		return true;
++	}
++	
++	private void runSequence()
++	{
++		boolean pressed = consumeKeyPress();
++		
++		if(stage == null)
++		{
++			if(pressed)
++				startSequence();
++			return;
++		}
++		
++		// pause while a menu is open or while sneaking
++		if(MC.screen != null || isSneaking())
++			return;
++		
++		if(waitTicks > 0)
++		{
++			waitTicks--;
++			return;
++		}
++		
++		switch(stage)
++		{
++			case PLACE -> placeStage();
++			case CHARGE -> chargeStage();
++			case SWITCH -> switchStage();
++			case IGNITE -> igniteStage();
++		}
++	}
++	
++	private void startSequence()
++	{
++		ArrayList<BlockPos> anchors = getNearbyAnchors();
++		if(anchors.isEmpty())
++		{
++			anchorPos = null;
++			next(Stage.PLACE, placeWait);
++			return;
++		}
++		
++		// closest anchor (the list is sorted furthest first)
++		anchorPos = anchors.get(anchors.size() - 1);
++		if(isChargedAnchor(anchorPos))
++			next(Stage.SWITCH, slotWait);
++		else
++			next(Stage.CHARGE, chargeWait);
++	}
++	
++	private void next(Stage nextStage, SliderSetting wait)
++	{
++		stage = nextStage;
++		// 1 tick = 0.05 s
++		waitTicks = Math.max(0, (int)Math.round(wait.getValue() * 20) - 1);
++	}
++	
++	private void placeStage()
++	{
++		for(Entity target : getNearbyTargets())
++		{
++			ArrayList<BlockPos> placed =
++				placeAnchorsNear(new ArrayList<>(List.of(target)));
++			if(placed.isEmpty())
++				continue;
++			
++			anchorPos = placed.get(0);
++			next(Stage.CHARGE, chargeWait);
++			return;
++		}
++		
++		stage = null;
++	}
++	
++	private void chargeStage()
++	{
++		if(BlockUtils.getBlock(anchorPos) != Blocks.RESPAWN_ANCHOR
++			|| InventoryUtils.indexOf(Items.GLOWSTONE,
++				takeItemsFrom.getMaxInvSlot()) < 0)
++		{
++			stage = null;
++			return;
++		}
++		
++		charge(new ArrayList<>(List.of(anchorPos)));
++		next(Stage.SWITCH, slotWait);
++	}
++	
++	private void switchStage()
++	{
++		MC.player.getInventory()
++			.setSelectedSlot(igniteSlot.getValueI() - 1);
++		next(Stage.IGNITE, igniteWait);
++	}
++	
++	private void igniteStage()
++	{
++		stage = null;
++		
++		if(BlockUtils.getBlock(anchorPos) != Blocks.RESPAWN_ANCHOR
++			|| !isChargedAnchor(anchorPos))
++			return;
++		
++		if(MC.player.getMainHandItem().is(Items.GLOWSTONE)
++			|| MC.player.getOffhandItem().is(Items.GLOWSTONE))
++		{
++			ChatUtils.error(
++				"AnchorAura: can't ignite while holding glowstone.");
++			return;
++		}
++		
++		if(rightClickBlock(anchorPos))
++			swingHand.swing(InteractionHand.MAIN_HAND);
++	}
++	
+ 	private ArrayList<BlockPos> placeAnchorsNear(ArrayList<Entity> targets)
+ 	{
+ 		ArrayList<BlockPos> newAnchors = new ArrayList<>();
+@@ -332,7 +549,7 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		
+ 		stream = entityFilters.applyTo(stream);
+ 		
+-		return stream.sorted(furthestFromPlayer)
++		return stream.sorted(furthestFromPlayer.reversed())
+ 			.collect(Collectors.toCollection(ArrayList::new));
+ 	}
+ 	
+@@ -392,4 +609,12 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		return MC.player.isShiftKeyDown()
+ 			|| WURST.getHax().sneakHack.isEnabled();
+ 	}
++	
++	private enum Stage
++	{
++		PLACE,
++		CHARGE,
++		SWITCH,
++		IGNITE;
++	}
+ }
+diff --git a/src/main/java/net/wurstclient/hacks/AutoArmorHack.java b/src/main/java/net/wurstclient/hacks/AutoArmorHack.java
+index f45559b..cb86b34 100644
+--- a/src/main/java/net/wurstclient/hacks/AutoArmorHack.java
++++ b/src/main/java/net/wurstclient/hacks/AutoArmorHack.java
+@@ -58,6 +58,10 @@ public final class AutoArmorHack extends Hack
+ 		"Amount of ticks to wait before swapping the next piece of armor.", 2,
+ 		0, 20, 1, ValueDisplay.INTEGER);
+ 	
++	private final CheckboxSetting preferBlast = new CheckboxSetting(
++		"Prefer Blast Protection",
++		"For crystal and anchor fights. Needs \"Use enchantments\".", false);
++	
+ 	private int timer;
+ 	
+ 	public AutoArmorHack()
+@@ -65,6 +69,7 @@ public final class AutoArmorHack extends Hack
+ 		super("AutoArmor");
+ 		setCategory(Category.COMBAT);
+ 		addSetting(useEnchantments);
++		addSetting(preferBlast);
+ 		addSetting(swapWhileMoving);
+ 		addSetting(delay);
+ 	}
+@@ -190,6 +195,12 @@ public final class AutoArmorHack extends Hack
+ 				registry.get(Enchantments.PROTECTION);
+ 			prtPoints = protection.map(entry -> EnchantmentHelper
+ 				.getItemEnchantmentLevel(entry, stack)).orElse(0);
++			
++			if(preferBlast.isChecked())
++				prtPoints += 3 * registry.get(Enchantments.BLAST_PROTECTION)
++					.map(entry -> EnchantmentHelper
++						.getItemEnchantmentLevel(entry, stack))
++					.orElse(0);
+ 		}
+ 		
+ 		return armorPoints * 5 + prtPoints * 3 + armorToughness;
+diff --git a/src/main/java/net/wurstclient/hacks/AutoTotemHack.java b/src/main/java/net/wurstclient/hacks/AutoTotemHack.java
+index 3516a4e..4fa2252 100644
+--- a/src/main/java/net/wurstclient/hacks/AutoTotemHack.java
++++ b/src/main/java/net/wurstclient/hacks/AutoTotemHack.java
+@@ -38,6 +38,11 @@ public final class AutoTotemHack extends Hack implements UpdateListener
+ 		0, 0, 10, 0.5, ValueDisplay.DECIMAL.withSuffix(" hearts")
+ 			.withLabel(1, "1 heart").withLabel(0, "ignore"));
+ 	
++	private final CheckboxSetting instantPutBack = new CheckboxSetting(
++		"Instant put-back",
++		"Returns the old offhand item in the same tick as the totem swap.",
++		true);
++	
+ 	private int nextTickSlot;
+ 	private int totems;
+ 	private int timer;
+@@ -50,6 +55,7 @@ public final class AutoTotemHack extends Hack implements UpdateListener
+ 		addSetting(showCounter);
+ 		addSetting(delay);
+ 		addSetting(health);
++		addSetting(instantPutBack);
+ 	}
+ 	
+ 	@Override
+@@ -129,7 +135,12 @@ public final class AutoTotemHack extends Hack implements UpdateListener
+ 		gm.windowClick_PICKUP(itemSlot);
+ 		gm.windowClick_PICKUP(45);
+ 		
+-		if(!offhandEmpty)
++		if(offhandEmpty)
++			return;
++		
++		if(instantPutBack.isChecked())
++			gm.windowClick_PICKUP(itemSlot);
++		else
+ 			nextTickSlot = itemSlot;
+ 	}
+ 	
+diff --git a/src/main/java/net/wurstclient/hacks/BaseFinderHack.java b/src/main/java/net/wurstclient/hacks/BaseFinderHack.java
+index b78c224..71c0088 100644
+--- a/src/main/java/net/wurstclient/hacks/BaseFinderHack.java
++++ b/src/main/java/net/wurstclient/hacks/BaseFinderHack.java
+@@ -17,6 +17,10 @@ import com.mojang.blaze3d.vertex.PoseStack;
+ import com.mojang.blaze3d.vertex.VertexFormat.Mode;
+ 
+ import net.minecraft.core.BlockPos;
++import java.util.HashMap;
++import net.wurstclient.settings.EnumSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
+ import net.wurstclient.Category;
+ import net.wurstclient.SearchTags;
+ import net.wurstclient.WurstRenderLayers;
+@@ -74,17 +78,28 @@ public final class BaseFinderHack extends Hack
+ 		"minecraft:poppy", "minecraft:red_mushroom",
+ 		"minecraft:red_mushroom_block", "minecraft:red_tulip",
+ 		"minecraft:redstone_ore", "minecraft:rose_bush", "minecraft:sand",
+-		"minecraft:sandstone", "minecraft:seagrass",
++		"minecraft:sandstone", "minecraft:seagrass", "minecraft:short_grass",
+ 		"minecraft:small_amethyst_bud", "minecraft:smooth_basalt",
+ 		"minecraft:snow", "minecraft:spawner", "minecraft:spruce_leaves",
+ 		"minecraft:spruce_log", "minecraft:stone", "minecraft:sunflower",
+ 		"minecraft:tall_grass", "minecraft:tall_seagrass", "minecraft:tuff",
+ 		"minecraft:vine", "minecraft:water", "minecraft:white_tulip");
+ 	
++	private final EnumSetting<Mode2> mode =
++		new EnumSetting<>("Mode", Mode2.values(), Mode2.BASE_BLOCKS);
++	
++	private final BlockListSetting baseBlocks = new BlockListSetting(
++		"Base Blocks", "Blocks that count as a sign of a player base.",
++		"minecraft:beacon", "minecraft:black_concrete", "minecraft:black_shulker_box", "minecraft:blue_concrete", "minecraft:blue_shulker_box", "minecraft:brown_concrete", "minecraft:brown_shulker_box", "minecraft:conduit", "minecraft:cyan_concrete", "minecraft:cyan_shulker_box", "minecraft:daylight_detector", "minecraft:enchanting_table", "minecraft:gray_concrete", "minecraft:gray_shulker_box", "minecraft:green_concrete", "minecraft:green_shulker_box", "minecraft:honey_block", "minecraft:light_blue_concrete", "minecraft:light_blue_shulker_box", "minecraft:light_gray_concrete", "minecraft:light_gray_shulker_box", "minecraft:lime_concrete", "minecraft:lime_shulker_box", "minecraft:magenta_concrete", "minecraft:magenta_shulker_box", "minecraft:netherite_block", "minecraft:orange_concrete", "minecraft:orange_shulker_box", "minecraft:pink_concrete", "minecraft:pink_shulker_box", "minecraft:purple_concrete", "minecraft:purple_shulker_box", "minecraft:red_concrete", "minecraft:red_shulker_box", "minecraft:respawn_anchor", "minecraft:shulker_box", "minecraft:slime_block", "minecraft:white_concrete", "minecraft:white_shulker_box", "minecraft:yellow_concrete", "minecraft:yellow_shulker_box");
++	
++	private final SliderSetting minPerChunk = new SliderSetting(
++		"Min per chunk", 3, 1, 32, 1, ValueDisplay.INTEGER);
++	
+ 	private final ColorSetting color = new ColorSetting("Color",
+ 		"Man-made blocks will be highlighted in this color.", Color.RED);
+ 	
+ 	private ArrayList<String> blockNames;
++	private ArrayList<String> baseNames;
+ 	
+ 	private final HashSet<BlockPos> matchingBlocks = new HashSet<>();
+ 	private ArrayList<int[]> vertices = new ArrayList<>();
+@@ -99,6 +114,9 @@ public final class BaseFinderHack extends Hack
+ 	{
+ 		super("BaseFinder");
+ 		setCategory(Category.RENDER);
++		addSetting(mode);
++		addSetting(baseBlocks);
++		addSetting(minPerChunk);
+ 		addSetting(naturalBlocks);
+ 		addSetting(color);
+ 	}
+@@ -128,6 +146,7 @@ public final class BaseFinderHack extends Hack
+ 		// reset timer
+ 		messageTimer = 0;
+ 		blockNames = new ArrayList<>(naturalBlocks.getBlockNames());
++		baseNames = new ArrayList<>(baseBlocks.getBlockNames());
+ 		
+ 		EVENTS.add(UpdateListener.class, this);
+ 		EVENTS.add(RenderListener.class, this);
+@@ -209,8 +228,11 @@ public final class BaseFinderHack extends Hack
+ 					BlockPos pos = new BlockPos(playerPos.getX() + x, y,
+ 						playerPos.getZ() + z);
+ 					
+-					if(Collections.binarySearch(blockNames,
+-						BlockUtils.getName(pos)) >= 0)
++					String blockName = BlockUtils.getName(pos);
++					boolean match = mode.getSelected() == Mode2.BASE_BLOCKS
++						? Collections.binarySearch(baseNames, blockName) >= 0
++						: Collections.binarySearch(blockNames, blockName) < 0;
++					if(!match)
+ 						continue;
+ 					
+ 					matchingBlocks.add(pos);
+@@ -237,10 +259,46 @@ public final class BaseFinderHack extends Hack
+ 			messageTimer = 3;
+ 		}
+ 		
++		removeSmallClusters();
++		
+ 		// update counter
+ 		counter = matchingBlocks.size();
+ 		
+ 		// calculate vertices
+ 		vertices = BlockVertexCompiler.compile(matchingBlocks);
+ 	}
++	
++	private void removeSmallClusters()
++	{
++		HashMap<Long, Integer> perChunk = new HashMap<>();
++		for(BlockPos pos : matchingBlocks)
++			perChunk.merge(chunkKey(pos), 1, Integer::sum);
++		
++		matchingBlocks.removeIf(
++			pos -> perChunk.get(chunkKey(pos)) < minPerChunk.getValueI());
++	}
++	
++	private static long chunkKey(BlockPos pos)
++	{
++		return (long)(pos.getX() >> 4) << 32 | pos.getZ() >> 4 & 0xFFFFFFFFL;
++	}
++	
++	private enum Mode2
++	{
++		BASE_BLOCKS("Base blocks only"),
++		NOT_NATURAL("Everything not natural");
++		
++		private final String name;
++		
++		private Mode2(String name)
++		{
++			this.name = name;
++		}
++		
++		@Override
++		public String toString()
++		{
++			return name;
++		}
++	}
+ }
+diff --git a/src/main/java/net/wurstclient/hacks/CrystalAuraHack.java b/src/main/java/net/wurstclient/hacks/CrystalAuraHack.java
+index 05ba936..7b55707 100644
+--- a/src/main/java/net/wurstclient/hacks/CrystalAuraHack.java
++++ b/src/main/java/net/wurstclient/hacks/CrystalAuraHack.java
+@@ -67,6 +67,15 @@ public final class CrystalAuraHack extends Hack implements UpdateListener
+ 	private final SwingHandSetting swingHand =
+ 		new SwingHandSetting(this, SwingHand.CLIENT);
+ 	
++	private final SliderSetting minHealth = new SliderSetting(
++		"Pause below health", 4, 0, 10, 0.5,
++		ValueDisplay.DECIMAL.withSuffix(" hearts"));
++	
++	private final SliderSetting placeDelay = new SliderSetting("Place delay",
++		0, 0, 20, 1, ValueDisplay.INTEGER.withSuffix(" ticks"));
++	
++	private int placeTimer;
++	
+ 	private final TakeItemsFromSetting takeItemsFrom =
+ 		TakeItemsFromSetting.withoutHands(this, TakeItemsFrom.INVENTORY);
+ 	
+@@ -84,6 +93,8 @@ public final class CrystalAuraHack extends Hack implements UpdateListener
+ 		addSetting(faceTarget);
+ 		addSetting(swingHand);
+ 		addSetting(takeItemsFrom);
++		addSetting(minHealth);
++		addSetting(placeDelay);
+ 		
+ 		entityFilters.forEach(this::addSetting);
+ 	}
+@@ -114,6 +125,12 @@ public final class CrystalAuraHack extends Hack implements UpdateListener
+ 	@Override
+ 	public void onUpdate()
+ 	{
++		// without a totem, stop before your own explosion can finish you
++		if(!MC.player.getOffhandItem().is(Items.TOTEM_OF_UNDYING)
++			&& MC.player.getHealth()
++				+ MC.player.getAbsorptionAmount() <= minHealth.getValueF() * 2)
++			return;
++		
+ 		ArrayList<Entity> crystals = getNearbyCrystals();
+ 		
+ 		if(!crystals.isEmpty())
+@@ -125,12 +142,19 @@ public final class CrystalAuraHack extends Hack implements UpdateListener
+ 		if(!autoPlace.isChecked())
+ 			return;
+ 		
++		if(placeTimer > 0)
++		{
++			placeTimer--;
++			return;
++		}
++		
+ 		if(InventoryUtils.indexOf(Items.END_CRYSTAL,
+ 			takeItemsFrom.getMaxInvSlot()) == -1)
+ 			return;
+ 		
+ 		ArrayList<Entity> targets = getNearbyTargets();
+-		placeCrystalsNear(targets);
++		if(!placeCrystalsNear(targets).isEmpty())
++			placeTimer = placeDelay.getValueI();
+ 	}
+ 	
+ 	private ArrayList<BlockPos> placeCrystalsNear(ArrayList<Entity> targets)
+@@ -246,7 +270,7 @@ public final class CrystalAuraHack extends Hack implements UpdateListener
+ 		
+ 		stream = entityFilters.applyTo(stream);
+ 		
+-		return stream.sorted(furthestFromPlayer)
++		return stream.sorted(furthestFromPlayer.reversed())
+ 			.collect(Collectors.toCollection(ArrayList::new));
+ 	}
+ 	
+diff --git a/src/main/java/net/wurstclient/hacks/KillauraHack.java b/src/main/java/net/wurstclient/hacks/KillauraHack.java
+index 3d0533b..97f34c3 100644
+--- a/src/main/java/net/wurstclient/hacks/KillauraHack.java
++++ b/src/main/java/net/wurstclient/hacks/KillauraHack.java
+@@ -15,6 +15,7 @@ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.entity.LivingEntity;
+ import net.minecraft.world.phys.AABB;
++import net.minecraft.world.item.AxeItem;
+ import net.wurstclient.Category;
+ import net.wurstclient.SearchTags;
+ import net.wurstclient.events.HandleInputListener;
+@@ -82,6 +83,11 @@ public final class KillauraHack extends Hack implements UpdateListener,
+ 				+ "Slower but can help with anti-cheat plugins.",
+ 			false);
+ 	
++	private final CheckboxSetting skipShields = new CheckboxSetting(
++		"Skip shields without axe",
++		"Doesn't attack a blocking target unless you're holding an axe.",
++		false);
++	
+ 	private final EntityFilterList entityFilters =
+ 		EntityFilterList.genericMeleeCombat();
+ 	
+@@ -104,6 +110,8 @@ public final class KillauraHack extends Hack implements UpdateListener,
+ 		addSetting(pauseOnContainers);
+ 		addSetting(checkLOS);
+ 		
++		addSetting(skipShields);
++		
+ 		entityFilters.forEach(this::addSetting);
+ 	}
+ 	
+@@ -157,7 +165,10 @@ public final class KillauraHack extends Hack implements UpdateListener,
+ 			.filter(e -> !checkLOS.isChecked()
+ 				|| BlockUtils.hasLineOfSight(aimAt.getAimPoint(e)));
+ 		
+-		stream = entityFilters.applyTo(stream);
++		stream = entityFilters.applyTo(stream)
++			.filter(e -> !skipShields.isChecked()
++				|| !(e instanceof LivingEntity le && le.isBlocking())
++				|| MC.player.getMainHandItem().getItem() instanceof AxeItem);
+ 		
+ 		target =
+ 			stream.min(priority.getComparator(aimAt::getAimPoint)).orElse(null);
+diff --git a/src/main/java/net/wurstclient/hacks/TargetPickerHack.java b/src/main/java/net/wurstclient/hacks/TargetPickerHack.java
+new file mode 100644
+index 0000000..ed792cc
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/TargetPickerHack.java
+@@ -0,0 +1,40 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0).
++ */
++package net.wurstclient.hacks;
++
++import net.wurstclient.Category;
++import net.wurstclient.clickgui.screens.TargetPickerScreen;
++import net.wurstclient.events.UpdateListener;
++import net.wurstclient.hack.DontSaveState;
++import net.wurstclient.hack.Hack;
++
++@DontSaveState
++public final class TargetPickerHack extends Hack implements UpdateListener
++{
++	public TargetPickerHack()
++	{
++		super("TargetPicker");
++		setCategory(Category.COMBAT);
++	}
++	
++	@Override
++	protected void onEnable()
++	{
++		// wait a tick so the menu click that enabled this is finished
++		EVENTS.add(UpdateListener.class, this);
++	}
++	
++	@Override
++	protected void onDisable()
++	{
++		EVENTS.remove(UpdateListener.class, this);
++	}
++	
++	@Override
++	public void onUpdate()
++	{
++		MC.setScreen(new TargetPickerScreen());
++		setEnabled(false);
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/TestAimHack.java b/src/main/java/net/wurstclient/hacks/TestAimHack.java
+new file mode 100644
+index 0000000..28e596e
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/TestAimHack.java
+@@ -0,0 +1,334 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Arrays;
++import java.util.Comparator;
++import java.util.LinkedHashSet;
++import java.util.Set;
++import java.util.stream.Collectors;
++import java.util.stream.Stream;
++
++import net.minecraft.client.multiplayer.ServerData;
++import net.minecraft.core.registries.Registries;
++import net.minecraft.resources.ResourceKey;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.LivingEntity;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.AxeItem;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.item.MaceItem;
++import net.minecraft.world.item.enchantment.Enchantment;
++import net.minecraft.world.item.enchantment.EnchantmentHelper;
++import net.minecraft.world.item.enchantment.Enchantments;
++import net.wurstclient.Category;
++import net.wurstclient.events.MouseUpdateListener;
++import net.wurstclient.events.PreMotionListener;
++import net.wurstclient.events.UpdateListener;
++import net.wurstclient.hack.Hack;
++import net.wurstclient.settings.AimAtSetting;
++import net.wurstclient.settings.AimAtSetting.AimAt;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.EnumSetting;
++import net.wurstclient.settings.FovSliderSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.settings.filterlists.EntityFilterList;
++import net.wurstclient.util.BlockUtils;
++import net.wurstclient.util.ChatUtils;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.InventoryUtils;
++import net.wurstclient.util.MouseAimController;
++import net.wurstclient.util.RotationUtils;
++
++public final class TestAimHack extends Hack
++	implements UpdateListener, PreMotionListener, MouseUpdateListener
++{
++	private final TextFieldSetting testServers = new TextFieldSetting(
++		"Test servers",
++		net.wurstclient.util.text.WText.literal(
++			"Comma-separated server addresses, exactly as you join them."
++				+ " Singleplayer and your own LAN world always work."),
++		"localhost");
++	
++	private final TextFieldSetting targets = new TextFieldSetting("Targets",
++		net.wurstclient.util.text.WText.literal(
++			"Player names. Empty = everything. Edit with TargetPicker."),
++		"");
++	
++	private final SliderSetting nearRange =
++		new SliderSetting("Near range", 8, 6, 10, 0.5, ValueDisplay.DECIMAL);
++	
++	private final SliderSetting nearSpeed = new SliderSetting("Near speed",
++		4000, 100, 7200, 100, ValueDisplay.DEGREES.withSuffix("/s"));
++	
++	private final CheckboxSetting trackFar =
++		new CheckboxSetting("Track slowly when far", true);
++	
++	private final SliderSetting farRange =
++		new SliderSetting("Far range", 32, 10, 128, 1, ValueDisplay.INTEGER);
++	
++	private final SliderSetting farSpeed = new SliderSetting("Far speed", 200,
++		10, 1000, 10, ValueDisplay.DEGREES.withSuffix("/s"));
++	
++	private final CheckboxSetting easeOut =
++		new CheckboxSetting("Smooth ease-out", true);
++	
++	private final SliderSetting easeGain = new SliderSetting("Ease-out gain",
++		12, 4, 20, 1, ValueDisplay.INTEGER);
++	
++	private final FovSliderSetting fov = new FovSliderSetting(this, 360);
++	
++	private final AimAtSetting aimAt =
++		new AimAtSetting(AimAtSetting.genericDescription(this), AimAt.CENTER);
++	
++	private final CheckboxSetting checkLOS =
++		new CheckboxSetting("Check line of sight", true);
++	
++	private final CheckboxSetting shieldAxe =
++		new CheckboxSetting("Axe vs shield", true);
++	
++	private final CheckboxSetting fallMace =
++		new CheckboxSetting("Mace when falling", true);
++	
++	private final EnumSetting<MaceType> maceType =
++		new EnumSetting<>("Mace type", MaceType.values(), MaceType.DENSITY);
++	
++	private final SliderSetting minFall = new SliderSetting("Mace min fall",
++		1.5, 1.5, 20, 0.5, ValueDisplay.DECIMAL);
++	
++	private final SliderSetting swapRange = new SliderSetting(
++		"Weapon swap range", 6, 3, 10, 0.5, ValueDisplay.DECIMAL);
++	
++	private final CheckboxSetting switchBack =
++		new CheckboxSetting("Switch back", true);
++	
++	private final EntityFilterList entityFilters =
++		EntityFilterList.genericMeleeCombat();
++	
++	private final MouseAimController mouseAim = new MouseAimController();
++	private Entity target;
++	private int savedSlot = -1;
++	
++	public TestAimHack()
++	{
++		super("TestAim");
++		setCategory(Category.COMBAT);
++		
++		Stream
++			.of(testServers, targets, nearRange, nearSpeed, trackFar, farRange,
++				farSpeed, easeOut, easeGain, fov, aimAt, checkLOS, shieldAxe,
++				fallMace, maceType, minFall, swapRange, switchBack)
++			.forEach(this::addSetting);
++		entityFilters.forEach(this::addSetting);
++	}
++	
++	/** Lower-cased names picked by the user. */
++	public Set<String> getTargetNames()
++	{
++		return Arrays.stream(targets.getValue().split(","))
++			.map(s -> s.trim().toLowerCase()).filter(s -> !s.isEmpty())
++			.collect(Collectors.toCollection(LinkedHashSet::new));
++	}
++	
++	public void setTargetNames(Set<String> names)
++	{
++		targets.setValue(String.join(",", names));
++	}
++	
++	@Override
++	protected void onEnable()
++	{
++		// these would fight over rotation or the hotbar slot
++		WURST.getHax().aimAssistHack.setEnabled(false);
++		WURST.getHax().killauraHack.setEnabled(false);
++		WURST.getHax().killauraLegitHack.setEnabled(false);
++		WURST.getHax().autoSwordHack.setEnabled(false);
++		WURST.getHax().attributeSwapHack.setEnabled(false);
++		
++		savedSlot = -1;
++		EVENTS.add(UpdateListener.class, this);
++		EVENTS.add(PreMotionListener.class, this);
++		EVENTS.add(MouseUpdateListener.class, this);
++	}
++	
++	@Override
++	protected void onDisable()
++	{
++		EVENTS.remove(UpdateListener.class, this);
++		EVENTS.remove(PreMotionListener.class, this);
++		EVENTS.remove(MouseUpdateListener.class, this);
++		target = null;
++		mouseAim.reset();
++		restoreSlot();
++	}
++	
++	@Override
++	public void onUpdate()
++	{
++		target = null;
++		
++		if(!isTestEnvironment())
++		{
++			ChatUtils.error("TestAim: add this server to \"Test servers\".");
++			setEnabled(false);
++			return;
++		}
++		
++		// no aiming or swapping while any menu is open
++		if(MC.screen != null || !MC.player.isAlive())
++			return;
++		
++		chooseTarget();
++		updateWeapon();
++	}
++	
++	private boolean isTestEnvironment()
++	{
++		if(MC.hasSingleplayerServer())
++			return true;
++		
++		ServerData server = MC.getCurrentServer();
++		return server != null && Arrays.stream(testServers.getValue().split(","))
++			.anyMatch(s -> s.trim().equalsIgnoreCase(server.ip));
++	}
++	
++	private void chooseTarget()
++	{
++		double max = trackFar.isChecked()
++			? Math.max(farRange.getValue(), nearRange.getValue())
++			: nearRange.getValue();
++		double nearSq = nearRange.getValueSq();
++		Set<String> names = getTargetNames();
++		
++		Stream<Entity> stream = EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= max * max)
++			.filter(fov.asEntityPredicate(aimAt::getAimPoint))
++			.filter(e -> names.isEmpty() || e instanceof Player p
++				&& names.contains(p.getName().getString().toLowerCase()))
++			.filter(e -> !checkLOS.isChecked()
++				|| BlockUtils.hasLineOfSight(aimAt.getAimPoint(e)));
++		
++		// near targets always win over far ones, then smallest angle
++		Comparator<Entity> order = Comparator.<Entity, Boolean> comparing(
++			e -> EntityUtils.distanceToHitboxSq(e) > nearSq)
++			.thenComparingDouble(e -> RotationUtils
++				.getAngleToLookVec(aimAt.getAimPoint(e)));
++		
++		target = entityFilters.applyTo(stream).min(order).orElse(null);
++	}
++	
++	@Override
++	public void onPreMotion()
++	{
++		if(target == null || MC.screen != null)
++		{
++			mouseAim.reset();
++			return;
++		}
++		
++		boolean near = EntityUtils.distanceToHitboxSq(target) <= nearRange
++			.getValueSq();
++		float speed =
++			near ? nearSpeed.getValueI() : farSpeed.getValueI();
++		
++		if(easeOut.isChecked())
++		{
++			double angle =
++				RotationUtils.getAngleToLookVec(aimAt.getAimPoint(target));
++			float eased = (float)(angle * easeGain.getValue());
++			speed = Math.min(speed, Math.max(60F, eased));
++		}
++		
++		mouseAim.tick(aimAt.getAimPoint(target), speed);
++	}
++	
++	@Override
++	public void onMouseUpdate(MouseUpdateEvent event)
++	{
++		if(target != null && MC.screen == null)
++			mouseAim.applyTo(event, 0);
++	}
++	
++	private void updateWeapon()
++	{
++		int wanted = -1;
++		
++		if(target instanceof LivingEntity living && EntityUtils
++			.distanceToHitboxSq(target) <= swapRange.getValueSq())
++		{
++			// blocking wins over the mace, so a falling attack breaks the
++			// shield first and swaps to the mace once the block ends
++			if(shieldAxe.isChecked() && living.isBlocking())
++				wanted = InventoryUtils
++					.indexOf(s -> s.getItem() instanceof AxeItem, 9);
++			else if(fallMace.isChecked()
++				&& MC.player.fallDistance > minFall.getValue())
++				wanted = findMace();
++		}
++		
++		if(wanted == -1)
++		{
++			restoreSlot();
++			return;
++		}
++		
++		int current = MC.player.getInventory().getSelectedSlot();
++		if(current == wanted)
++			return;
++		
++		if(savedSlot == -1)
++			savedSlot = current;
++		MC.player.getInventory().setSelectedSlot(wanted);
++	}
++	
++	private int findMace()
++	{
++		int preferred = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof MaceItem
++				&& getEnchantLevel(s, maceType.getSelected().key) > 0, 9);
++		
++		return preferred != -1 ? preferred
++			: InventoryUtils.indexOf(s -> s.getItem() instanceof MaceItem, 9);
++	}
++	
++	private int getEnchantLevel(ItemStack stack, ResourceKey<Enchantment> key)
++	{
++		return MC.level.registryAccess().lookup(Registries.ENCHANTMENT)
++			.flatMap(reg -> reg.get(key)).map(holder -> EnchantmentHelper
++				.getItemEnchantmentLevel(holder, stack))
++			.orElse(0);
++	}
++	
++	private void restoreSlot()
++	{
++		if(savedSlot != -1 && switchBack.isChecked() && MC.player != null)
++			MC.player.getInventory().setSelectedSlot(savedSlot);
++		
++		savedSlot = -1;
++	}
++	
++	private enum MaceType
++	{
++		DENSITY("Density", Enchantments.DENSITY),
++		BREACH("Breach", Enchantments.BREACH),
++		WIND_BURST("Wind Burst", Enchantments.WIND_BURST);
++		
++		private final String name;
++		private final ResourceKey<Enchantment> key;
++		
++		private MaceType(String name, ResourceKey<Enchantment> key)
++		{
++			this.name = name;
++			this.key = key;
++		}
++		
++		@Override
++		public String toString()
++		{
++			return name;
++		}
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/TriggerBotHack.java b/src/main/java/net/wurstclient/hacks/TriggerBotHack.java
+index cb8b6f7..f2e0a85 100644
+--- a/src/main/java/net/wurstclient/hacks/TriggerBotHack.java
++++ b/src/main/java/net/wurstclient/hacks/TriggerBotHack.java
+@@ -13,6 +13,8 @@ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.phys.EntityHitResult;
+ import net.minecraft.world.phys.Vec3;
++import net.minecraft.world.item.AxeItem;
++import net.minecraft.world.entity.LivingEntity;
+ import net.wurstclient.Category;
+ import net.wurstclient.SearchTags;
+ import net.wurstclient.events.HandleInputListener;
+@@ -74,6 +76,11 @@ public final class TriggerBotHack extends Hack
+ 			+ " will not work while this option is enabled.",
+ 		false);
+ 	
++	private final CheckboxSetting skipShields = new CheckboxSetting(
++		"Skip shields without axe",
++		"Doesn't attack a blocking target unless you're holding an axe.",
++		false);
++	
+ 	private final EntityFilterList entityFilters =
+ 		EntityFilterList.genericMeleeCombat();
+ 	
+@@ -93,6 +100,8 @@ public final class TriggerBotHack extends Hack
+ 		addSetting(attackWhileBlocking);
+ 		addSetting(simulateMouseClick);
+ 		
++		addSetting(skipShields);
++		
+ 		entityFilters.forEach(this::addSetting);
+ 	}
+ 	
+@@ -172,6 +181,11 @@ public final class TriggerBotHack extends Hack
+ 		
+ 		WURST.getHax().autoSwordHack.setSlot(target);
+ 		
++		if(skipShields.isChecked() && target instanceof LivingEntity le
++			&& le.isBlocking()
++			&& !(player.getMainHandItem().getItem() instanceof AxeItem))
++			return;
++		
+ 		if(simulateMouseClick.isChecked())
+ 		{
+ 			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
+diff --git a/src/main/java/net/wurstclient/keybinds/KeybindList.java b/src/main/java/net/wurstclient/keybinds/KeybindList.java
+index 487a0d0..6192e8d 100644
+--- a/src/main/java/net/wurstclient/keybinds/KeybindList.java
++++ b/src/main/java/net/wurstclient/keybinds/KeybindList.java
+@@ -127,7 +127,7 @@ public final class KeybindList
+ 		addKB(set, "n", "nuker");
+ 		addKB(set, "r", "killaura");
+ 		addKB(set, "right.shift", "navigator");
+-		addKB(set, "right.control", "clickgui");
++		addKB(set, "right.alt", "clickgui");
+ 		addKB(set, "u", "freecam");
+ 		addKB(set, "x", "x-ray");
+ 		addKB(set, "y", "sneak");
+diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
+index e320590..e2feb79 100644
+--- a/src/main/resources/assets/wurst/translations/en_us.json
++++ b/src/main/resources/assets/wurst/translations/en_us.json
+@@ -90,6 +90,8 @@
+   "description.wurst.hack.autosteal": "Automatically steals everything from all chests and shulker boxes that you open.",
+   "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
+   "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
++  "description.wurst.hack.targetpicker": "Pick which players TestAim applies to.",
++  "description.wurst.hack.testaim": "Aim assist and weapon swapping for testing your own anticheat.",
+   "description.wurst.hack.autosword": "Automatically uses the best weapon in your hotbar to attack entities.\nTip: This works with Killaura.",
+   "description.wurst.setting.autosword.preferred_type": "Preferred weapon type.",
+   "description.wurst.setting.autosword.max_dps_loss": "How much damage per second (DPS) AutoSword can give up to use your preferred weapon type.\n\nHas no effect when §lPreferred type§r is set to §lAny§r.",
