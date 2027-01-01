@@ -19,7 +19,8 @@ jobs:
       - run: |
           git apply ../mine/*.patch
           chmod +x gradlew
-          ./gradlew spotlessApply build
+          ./gradlew spotlessApply
+          ./gradlew build
         working-directory: wurst
       - uses: actions/upload-artifact@v7
         with:
