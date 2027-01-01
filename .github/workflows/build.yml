@@ -2,26 +2,26 @@ name: build
 on: [push, workflow_dispatch]
 jobs:
   build:
-      runs-on: ubuntu-latest
-          steps:
-                - uses: actions/checkout@v7
-                        with:
-                                  path: mine
-                                        - uses: actions/checkout@v7
-                                                with:
-                                                          repository: Wurst-Imperium/Wurst7
-                                                                    ref: v7.58-MC1.21.11
-                                                                              path: wurst
-                                                                                    - uses: actions/setup-java@v6
-                                                                                            with:
-                                                                                                      distribution: temurin
-                                                                                                                java-version: 21
-                                                                                                                      - run: |
-                                                                                                                                git apply ../mine/*.patch
-                                                                                                                                          chmod +x gradlew
-                                                                                                                                                    ./gradlew spotlessApply build
-                                                                                                                                                            working-directory: wurst
-                                                                                                                                                                  - uses: actions/upload-artifact@v7
-                                                                                                                                                                          with:
-                                                                                                                                                                                    name: mod
-                                                                                                                                                                                              path: wurst/build/libs/*.jar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: mine
+      - uses: actions/checkout@v7
+        with:
+          repository: Wurst-Imperium/Wurst7
+          ref: v7.58-MC1.21.11
+          path: wurst
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: |
+          git apply ../mine/*.patch
+          chmod +x gradlew
+          ./gradlew spotlessApply build
+        working-directory: wurst
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mod
+          path: wurst/build/libs/*.jar
