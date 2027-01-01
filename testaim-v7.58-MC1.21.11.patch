@@ -119,13 +119,17 @@ index 0000000..d9a81f0
 +	}
 +}
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index d8a0ee1..664e9ca 100644
+index d8a0ee1..fd23fcf 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -174,6 +174,8 @@ public final class HackList implements UpdateListener
+@@ -174,6 +174,12 @@ public final class HackList implements UpdateListener
  	public final SpeedNukerHack speedNukerHack = new SpeedNukerHack();
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
++	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
++	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
++	public final StunSlamHack stunSlamHack = new StunSlamHack();
++	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
 +	public final TargetPickerHack targetPickerHack = new TargetPickerHack();
 +	public final TestAimHack testAimHack = new TestAimHack();
  	public final TemplateToolHack templateToolHack = new TemplateToolHack();
@@ -736,6 +740,556 @@ index 3d0533b..97f34c3 100644
  		
  		target =
  			stream.min(priority.getComparator(aimAt::getAimPoint)).orElse(null);
+diff --git a/src/main/java/net/wurstclient/hacks/MacroHack.java b/src/main/java/net/wurstclient/hacks/MacroHack.java
+new file mode 100644
+index 0000000..681c59c
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/MacroHack.java
+@@ -0,0 +1,188 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.ArrayDeque;
++import java.util.Comparator;
++import java.util.function.BooleanSupplier;
++
++import com.mojang.blaze3d.platform.InputConstants;
++
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.phys.Vec3;
++import net.wurstclient.Category;
++import net.wurstclient.events.HandleInputListener;
++import net.wurstclient.hack.Hack;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.BlockUtils;
++import net.wurstclient.util.ChatUtils;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.text.WText;
++
++/** Shared timing, key handling and slot restoring for key-press combos. */
++abstract class MacroHack extends Hack implements HandleInputListener
++{
++	private record Step(int ticks, BooleanSupplier action)
++	{}
++	
++	private final ArrayDeque<Step> steps = new ArrayDeque<>();
++	private int waited;
++	private int startSlot = -1;
++	
++	MacroHack(String name)
++	{
++		super(name);
++		setCategory(Category.COMBAT);
++	}
++	
++	static TextFieldSetting keySetting(String name, String defaultKey)
++	{
++		return new TextFieldSetting(name,
++			WText.literal("A key name like key.keyboard.l. Empty = unbound."),
++			defaultKey, MacroHack::isValidKey);
++	}
++	
++	static SliderSetting delaySetting(String name, double seconds)
++	{
++		return new SliderSetting(name, seconds, 0, 2, 0.05,
++			ValueDisplay.DECIMAL.withSuffix(" s"));
++	}
++	
++	private static boolean isValidKey(String name)
++	{
++		if(name.isEmpty())
++			return true;
++		
++		try
++		{
++			return InputConstants.getKey(name)
++				.getType() == InputConstants.Type.KEYSYM;
++			
++		}catch(IllegalArgumentException e)
++		{
++			return false;
++		}
++	}
++	
++	static boolean isDown(TextFieldSetting key)
++	{
++		return !key.getValue().isEmpty() && MC.screen == null
++			&& InputConstants.isKeyDown(MC.getWindow(),
++				InputConstants.getKey(key.getValue()).getValue());
++	}
++	
++	@Override
++	protected void onEnable()
++	{
++		steps.clear();
++		startSlot = -1;
++		rememberKeys();
++		EVENTS.add(HandleInputListener.class, this);
++	}
++	
++	@Override
++	protected void onDisable()
++	{
++		EVENTS.remove(HandleInputListener.class, this);
++		finish();
++	}
++	
++	/** Treats held keys as already pressed. */
++	abstract void rememberKeys();
++	
++	/** Called every tick. Queues steps if a key was newly pressed. */
++	abstract void checkKeys(boolean idle);
++	
++	@Override
++	public void onHandleInput()
++	{
++		if(!WURST.getHax().testAimHack.isTestEnvironment())
++		{
++			ChatUtils.error(getName()
++				+ ": add this server to TestAim's \"Test servers\".");
++			setEnabled(false);
++			return;
++		}
++		
++		checkKeys(steps.isEmpty());
++		
++		if(MC.screen != null || !MC.player.isAlive())
++		{
++			finish();
++			return;
++		}
++		
++		// steps with no delay all run in the same tick
++		while(!steps.isEmpty())
++		{
++			if(waited < steps.peek().ticks())
++			{
++				waited++;
++				return;
++			}
++			
++			waited = 0;
++			if(!steps.poll().action().getAsBoolean() || steps.isEmpty())
++				finish();
++		}
++	}
++	
++	final void begin()
++	{
++		startSlot = MC.player.getInventory().getSelectedSlot();
++		waited = 0;
++	}
++	
++	final void step(SliderSetting delay, BooleanSupplier action)
++	{
++		int ticks =
++			delay == null ? 0 : (int)Math.round(delay.getValue() * 20);
++		steps.add(new Step(ticks, action));
++	}
++	
++	/** Goes back to whatever was held before the combo. */
++	private void finish()
++	{
++		steps.clear();
++		if(startSlot != -1 && MC.player != null)
++			MC.player.getInventory().setSelectedSlot(startSlot);
++		startSlot = -1;
++	}
++	
++	static boolean select(int slot)
++	{
++		if(slot < 0 || slot > 8)
++			return false;
++		
++		MC.player.getInventory().setSelectedSlot(slot);
++		return true;
++	}
++	
++	/** The closest attackable entity on your crosshair within range. */
++	static Entity findTarget(double range)
++	{
++		Vec3 eyes = MC.player.getEyePosition();
++		Vec3 end = eyes.add(MC.player.getViewVector(1).scale(range));
++		
++		return EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e.getBoundingBox().clip(eyes, end)
++				.filter(BlockUtils::hasLineOfSight).isPresent())
++			.min(Comparator
++				.comparingDouble(EntityUtils::distanceToHitboxSq))
++			.orElse(null);
++	}
++	
++	static boolean attack(Entity target)
++	{
++		if(target == null || !target.isAlive())
++			return false;
++		
++		MC.gameMode.attack(MC.player, target);
++		MC.player.swing(InteractionHand.MAIN_HAND);
++		return true;
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/PearlCatchHack.java b/src/main/java/net/wurstclient/hacks/PearlCatchHack.java
+new file mode 100644
+index 0000000..33f3cff
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/PearlCatchHack.java
+@@ -0,0 +1,109 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.item.Item;
++import net.minecraft.world.item.Items;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.InventoryUtils;
++
++public final class PearlCatchHack extends MacroHack
++{
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.z");
++	private final SliderSetting pitch = new SliderSetting("Look angle",
++		"-90 = straight up.", -90, -90, 90, 1, ValueDisplay.DEGREES);
++	private final SliderSetting speed = new SliderSetting("Turn speed", 900,
++		100, 3600, 50, ValueDisplay.DEGREES.withSuffix("/s"));
++	private final SliderSetting pearlDelay =
++		delaySetting("Delay before pearl", 0.05);
++	private final SliderSetting chargeDelay =
++		delaySetting("Delay before wind charge", 0.25);
++	private final SliderSetting backDelay =
++		delaySetting("Delay before swapping back", 0.1);
++	private final CheckboxSetting restoreView =
++		new CheckboxSetting("Restore view", true);
++	
++	private boolean wasDown;
++	
++	public PearlCatchHack()
++	{
++		super("PearlCatch");
++		addSetting(key);
++		addSetting(pitch);
++		addSetting(speed);
++		addSetting(pearlDelay);
++		addSetting(chargeDelay);
++		addSetting(backDelay);
++		addSetting(restoreView);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle)
++			return;
++		
++		int pearl = find(Items.ENDER_PEARL);
++		int charge = find(Items.WIND_CHARGE);
++		if(pearl == -1 || charge == -1)
++			return;
++		
++		float oldPitch = MC.player.getXRot();
++		float goal = pitch.getValueF();
++		int turnTicks = (int)Math
++			.ceil(Math.abs(goal - oldPitch) / (speed.getValue() / 20));
++		
++		begin();
++		// one turning step per tick
++		for(int i = 1; i <= turnTicks; i++)
++		{
++			float next = oldPitch + (goal - oldPitch) * i / turnTicks;
++			step(null, () -> look(next));
++			step(oneTick(), () -> true);
++		}
++		step(pearlDelay, () -> look(goal) && use(pearl));
++		step(chargeDelay, () -> look(goal) && use(charge));
++		step(backDelay,
++			() -> !restoreView.isChecked() || look(oldPitch));
++	}
++	
++	private SliderSetting oneTick()
++	{
++		return delaySetting("tick", 0.05);
++	}
++	
++	private static int find(Item item)
++	{
++		return InventoryUtils.indexOf(s -> s.is(item), 9);
++	}
++	
++	private static boolean look(float xRot)
++	{
++		MC.player.setXRot(xRot);
++		return true;
++	}
++	
++	private static boolean use(int slot)
++	{
++		if(!select(slot))
++			return false;
++		
++		MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++		return true;
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/ReachSwapHack.java b/src/main/java/net/wurstclient/hacks/ReachSwapHack.java
+new file mode 100644
+index 0000000..ca9a64a
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/ReachSwapHack.java
+@@ -0,0 +1,70 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.tags.ItemTags;
++import net.minecraft.world.item.AxeItem;
++import net.minecraft.world.item.MaceItem;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.InventoryUtils;
++
++public final class ReachSwapHack extends MacroHack
++{
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.g");
++	private final SliderSetting range = new SliderSetting("Target range",
++		4.5, 3, 8, 0.1, ValueDisplay.DECIMAL);
++	private final SliderSetting spearTime =
++		delaySetting("Hold spear before axe", 0.1);
++	private final SliderSetting maceDelay =
++		delaySetting("Delay before mace hit", 0);
++	private final SliderSetting backDelay =
++		delaySetting("Delay before swapping back", 0.05);
++	
++	private boolean wasDown;
++	
++	public ReachSwapHack()
++	{
++		super("ReachSwap");
++		addSetting(key);
++		addSetting(range);
++		addSetting(spearTime);
++		addSetting(maceDelay);
++		addSetting(backDelay);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle)
++			return;
++		
++		int spear =
++			InventoryUtils.indexOf(s -> s.is(ItemTags.SPEARS), 9);
++		int axe = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof AxeItem, 9);
++		int mace = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof MaceItem, 9);
++		var target = findTarget(range.getValue());
++		if(spear == -1 || axe == -1 || mace == -1 || target == null)
++			return;
++		
++		begin();
++		step(null, () -> select(spear));
++		step(spearTime, () -> select(axe) && attack(target));
++		step(maceDelay, () -> select(mace) && attack(target));
++		step(backDelay, () -> true);
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/StunSlamHack.java b/src/main/java/net/wurstclient/hacks/StunSlamHack.java
+new file mode 100644
+index 0000000..0b5dda7
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/StunSlamHack.java
+@@ -0,0 +1,77 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.LivingEntity;
++import net.minecraft.world.item.AxeItem;
++import net.minecraft.world.item.MaceItem;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.InventoryUtils;
++
++public final class StunSlamHack extends MacroHack
++{
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.v");
++	private final SliderSetting range = new SliderSetting("Range", 3, 1, 6,
++		0.05, ValueDisplay.DECIMAL);
++	private final SliderSetting axeDelay =
++		delaySetting("Delay before axe hit", 0);
++	private final SliderSetting maceDelay =
++		delaySetting("Delay before mace hit", 0.05);
++	private final SliderSetting backDelay =
++		delaySetting("Delay before swapping back", 0.05);
++	private final CheckboxSetting onlyFalling =
++		new CheckboxSetting("Only while falling", true);
++	
++	private boolean wasDown;
++	
++	public StunSlamHack()
++	{
++		super("StunSlam");
++		addSetting(key);
++		addSetting(range);
++		addSetting(axeDelay);
++		addSetting(maceDelay);
++		addSetting(backDelay);
++		addSetting(onlyFalling);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle
++			|| onlyFalling.isChecked() && MC.player.fallDistance <= 0)
++			return;
++		
++		Entity target = findTarget(range.getValue());
++		int axe = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof AxeItem, 9);
++		int mace = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof MaceItem, 9);
++		if(target == null || mace == -1)
++			return;
++		
++		begin();
++		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
++		{
++			step(axeDelay, () -> select(axe) && attack(target));
++			step(maceDelay, () -> select(mace) && attack(target));
++		}else
++			step(axeDelay, () -> select(mace) && attack(target));
++		step(backDelay, () -> true);
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/SwapBindsHack.java b/src/main/java/net/wurstclient/hacks/SwapBindsHack.java
+new file mode 100644
+index 0000000..e4250a6
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/SwapBindsHack.java
+@@ -0,0 +1,76 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++
++public final class SwapBindsHack extends MacroHack
++{
++	private static final int BINDS = 10;
++	
++	private final TextFieldSetting[] keys = new TextFieldSetting[BINDS];
++	private final SliderSetting[] slots = new SliderSetting[BINDS];
++	private final SliderSetting[] backDelays = new SliderSetting[BINDS];
++	private final boolean[] wasDown = new boolean[BINDS];
++	
++	private final SliderSetting range = new SliderSetting("Range", 3, 1, 6,
++		0.05, ValueDisplay.DECIMAL);
++	private final CheckboxSetting doAttack =
++		new CheckboxSetting("Attack after swapping", true);
++	
++	public SwapBindsHack()
++	{
++		super("SwapBinds");
++		addSetting(range);
++		addSetting(doAttack);
++		
++		for(int i = 0; i < BINDS; i++)
++		{
++			String n = "Bind " + (i + 1);
++			keys[i] = keySetting(n + " key", "");
++			slots[i] = new SliderSetting(n + " slot", 1, 1, 9, 1,
++				ValueDisplay.INTEGER);
++			backDelays[i] = delaySetting(n + " swap back after", 0);
++			addSetting(keys[i]);
++			addSetting(slots[i]);
++			addSetting(backDelays[i]);
++		}
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		for(int i = 0; i < BINDS; i++)
++			wasDown[i] = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		for(int i = 0; i < BINDS; i++)
++		{
++			boolean down = isDown(keys[i]);
++			boolean pressed = down && !wasDown[i];
++			wasDown[i] = down;
++			if(!pressed || !idle)
++				continue;
++			
++			int slot = slots[i].getValueI() - 1;
++			var target = findTarget(range.getValue());
++			
++			idle = false;
++			begin();
++			step(null, () -> {
++				select(slot);
++				if(doAttack.isChecked())
++					attack(target);
++				return true;
++			});
++			step(backDelays[i], () -> true);
++		}
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/TargetPickerHack.java b/src/main/java/net/wurstclient/hacks/TargetPickerHack.java
 new file mode 100644
 index 0000000..ed792cc
@@ -784,7 +1338,7 @@ index 0000000..ed792cc
 +}
 diff --git a/src/main/java/net/wurstclient/hacks/TestAimHack.java b/src/main/java/net/wurstclient/hacks/TestAimHack.java
 new file mode 100644
-index 0000000..28e596e
+index 0000000..28f037c
 --- /dev/null
 +++ b/src/main/java/net/wurstclient/hacks/TestAimHack.java
 @@ -0,0 +1,334 @@
@@ -975,7 +1529,7 @@ index 0000000..28e596e
 +		updateWeapon();
 +	}
 +	
-+	private boolean isTestEnvironment()
++	boolean isTestEnvironment()
 +	{
 +		if(MC.hasSingleplayerServer())
 +			return true;
@@ -1169,10 +1723,18 @@ index cb8b6f7..f2e0a85 100644
  		{
  			IKeyMapping.get(MC.options.keyAttack).simulatePress(true);
 diff --git a/src/main/java/net/wurstclient/keybinds/KeybindList.java b/src/main/java/net/wurstclient/keybinds/KeybindList.java
-index 487a0d0..6192e8d 100644
+index 487a0d0..4acb87e 100644
 --- a/src/main/java/net/wurstclient/keybinds/KeybindList.java
 +++ b/src/main/java/net/wurstclient/keybinds/KeybindList.java
-@@ -127,7 +127,7 @@ public final class KeybindList
+@@ -119,7 +119,6 @@ public final class KeybindList
+ 		Set<Keybind> set = new LinkedHashSet<>();
+ 		addKB(set, "b", "fastplace;fastbreak");
+ 		addKB(set, "c", "fullbright");
+-		addKB(set, "g", "flight");
+ 		addKB(set, "semicolon", "speednuker");
+ 		addKB(set, "h", "say /home");
+ 		addKB(set, "j", "jesus");
+@@ -127,7 +126,7 @@ public final class KeybindList
  		addKB(set, "n", "nuker");
  		addKB(set, "r", "killaura");
  		addKB(set, "right.shift", "navigator");
@@ -1181,16 +1743,65 @@ index 487a0d0..6192e8d 100644
  		addKB(set, "u", "freecam");
  		addKB(set, "x", "x-ray");
  		addKB(set, "y", "sneak");
+diff --git a/src/main/java/net/wurstclient/settings/AimAtSetting.java b/src/main/java/net/wurstclient/settings/AimAtSetting.java
+index ebd7c7f..0ec3083 100644
+--- a/src/main/java/net/wurstclient/settings/AimAtSetting.java
++++ b/src/main/java/net/wurstclient/settings/AimAtSetting.java
+@@ -85,6 +85,21 @@ public final class AimAtSetting extends EnumSetting<AimAtSetting.AimAt>
+ 		return new Vec3(clampedX, clampedY, clampedZ);
+ 	}
+ 	
++	// the point on the hitbox nearest to where you're already looking
++	private static Vec3 aimAtAnywhere(Entity e)
++	{
++		AABB box = getInsetBox(e);
++		Vec3 eyes = WurstClient.MC.player.getEyePosition();
++		Vec3 look = WurstClient.MC.player.getViewVector(1);
++		double distance =
++			Math.max(0, box.getCenter().subtract(eyes).dot(look));
++		Vec3 p = eyes.add(look.scale(distance));
++		
++		return new Vec3(Math.clamp(p.x, box.minX, box.maxX),
++			Math.clamp(p.y, box.minY, box.maxY),
++			Math.clamp(p.z, box.minZ, box.maxZ));
++	}
++	
+ 	private static Vec3 aimAtHead(Entity e)
+ 	{
+ 		float eyeHeight = e.getEyeHeight(e.getPose());
+@@ -109,7 +124,9 @@ public final class AimAtSetting extends EnumSetting<AimAtSetting.AimAt>
+ 		
+ 		CENTER("Center", AimAtSetting::aimAtCenter),
+ 		
+-		FEET("Feet", AimAtSetting::aimAtFeet);
++		FEET("Feet", AimAtSetting::aimAtFeet),
++		
++		ANYWHERE("Anywhere", AimAtSetting::aimAtAnywhere);
+ 		
+ 		private static final String TRANSLATION_KEY_PREFIX =
+ 			"description.wurst.setting.generic.aim_at.";
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index e320590..e2feb79 100644
+index e320590..29d8e1b 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -90,6 +90,8 @@
+@@ -90,6 +90,12 @@
    "description.wurst.hack.autosteal": "Automatically steals everything from all chests and shulker boxes that you open.",
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
++  "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
++  "description.wurst.hack.reachswap": "Spear, axe, mace swap sequence on a key press.",
++  "description.wurst.hack.stunslam": "Axe then mace on a key press.",
++  "description.wurst.hack.swapbinds": "Up to 10 attribute swap keys.",
 +  "description.wurst.hack.targetpicker": "Pick which players TestAim applies to.",
 +  "description.wurst.hack.testaim": "Aim assist and weapon swapping for testing your own anticheat.",
    "description.wurst.hack.autosword": "Automatically uses the best weapon in your hotbar to attack entities.\nTip: This works with Killaura.",
    "description.wurst.setting.autosword.preferred_type": "Preferred weapon type.",
    "description.wurst.setting.autosword.max_dps_loss": "How much damage per second (DPS) AutoSword can give up to use your preferred weapon type.\n\nHas no effect when §lPreferred type§r is set to §lAny§r.",
+@@ -384,6 +390,7 @@
+   "description.wurst.setting.wurstoptions.location": "Where to show the \"Wurst Options\" button.",
+   "description.wurst.setting.generic.aim_at": "What point in the target's hitbox %s should aim at.",
+   "description.wurst.setting.generic.aim_at.auto": "Aims at the closest point of the target's hitbox.",
++  "description.wurst.setting.generic.aim_at.anywhere": "Aims at whatever part of the hitbox is closest to your crosshair.",
+   "description.wurst.setting.generic.aim_at.head": "Aims at the target's eye position.",
+   "description.wurst.setting.generic.aim_at.center": "Aims at the center of the target's hitbox.",
+   "description.wurst.setting.generic.aim_at.feet": "Aims at the bottom of the target's hitbox.",
