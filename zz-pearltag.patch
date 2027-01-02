@@ -803,6 +803,68 @@ index 0000000..9ac4853
 +			!e.onGround());
 +	}
 +}
+diff --git a/src/main/java/net/wurstclient/hacks/StunSlamHack.java b/src/main/java/net/wurstclient/hacks/StunSlamHack.java
+index 0b5dda7..55766ab 100644
+--- a/src/main/java/net/wurstclient/hacks/StunSlamHack.java
++++ b/src/main/java/net/wurstclient/hacks/StunSlamHack.java
+@@ -28,7 +28,11 @@ public final class StunSlamHack extends MacroHack
+ 	private final CheckboxSetting onlyFalling =
+ 		new CheckboxSetting("Only while falling", true);
+ 	
++	private final CheckboxSetting auto = new CheckboxSetting("Auto",
++		"Slams by itself when the target on your crosshair blocks.", true);
++	
+ 	private boolean wasDown;
++	private int cooldown;
+ 	
+ 	public StunSlamHack()
+ 	{
+@@ -39,6 +43,7 @@ public final class StunSlamHack extends MacroHack
+ 		addSetting(maceDelay);
+ 		addSetting(backDelay);
+ 		addSetting(onlyFalling);
++		addSetting(auto);
+ 	}
+ 	
+ 	@Override
+@@ -53,18 +58,34 @@ public final class StunSlamHack extends MacroHack
+ 		boolean down = isDown(key);
+ 		boolean pressed = down && !wasDown;
+ 		wasDown = down;
+-		if(!pressed || !idle
+-			|| onlyFalling.isChecked() && MC.player.fallDistance <= 0)
++		if(cooldown > 0)
++			cooldown--;
++		
++		if(!idle || MC.screen != null)
++			return;
++		
++		boolean manual = pressed
++			&& (!onlyFalling.isChecked() || MC.player.fallDistance > 0);
++		// automatic slams wait for enough height to get the smash bonus
++		boolean automatic = auto.isChecked() && cooldown == 0
++			&& (!onlyFalling.isChecked() || MC.player.fallDistance > 1.5);
++		if(!manual && !automatic)
+ 			return;
+ 		
+ 		Entity target = findTarget(range.getValue());
++		if(!manual && !(target instanceof LivingEntity blocker
++			&& blocker.isBlocking()))
++			return;
++		
+ 		int axe = InventoryUtils
+ 			.indexOf(s -> s.getItem() instanceof AxeItem, 9);
+ 		int mace = InventoryUtils
+ 			.indexOf(s -> s.getItem() instanceof MaceItem, 9);
+-		if(target == null || mace == -1)
++		if(target == null || mace == -1 || !manual && axe == -1)
+ 			return;
+ 		
++		// the shield can still look raised for a few ticks
++		cooldown = 20;
+ 		begin();
+ 		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
+ 		{
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
 index 29d8e1b..66b750e 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
