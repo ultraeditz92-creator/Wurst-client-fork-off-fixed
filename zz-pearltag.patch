@@ -129,10 +129,10 @@ index ce565c2..d68237e 100644
  	{
 diff --git a/src/main/java/net/wurstclient/hacks/PearlAim.java b/src/main/java/net/wurstclient/hacks/PearlAim.java
 new file mode 100644
-index 0000000..1263265
+index 0000000..aa675c8
 --- /dev/null
 +++ b/src/main/java/net/wurstclient/hacks/PearlAim.java
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,137 @@
 +/*
 + * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
 + */
@@ -150,6 +150,74 @@ index 0000000..1263265
 +	
 +	private PearlAim()
 +	{}
++	
++	/**
++	 * Elevation in degrees at which a wind charge thrown delayTicks after the
++	 * pearl meets it, or NaN if none does. ownForward and ownUp are the
++	 * thrower's velocity, which both projectiles inherit.
++	 */
++	static double chargeElevation(double pearlElevation, int delayTicks,
++		double ownForward, double ownUp)
++	{
++		double best = Double.NaN;
++		double bestMiss = 0.4;
++		
++		for(int i = -250; i <= 50; i++)
++		{
++			double elevation = pearlElevation + i / 10.0;
++			double miss = miss(pearlElevation, elevation, delayTicks,
++				ownForward, ownUp);
++			if(miss < bestMiss)
++			{
++				best = elevation;
++				bestMiss = miss;
++			}
++		}
++		
++		return best;
++	}
++	
++	private static double miss(double pearlElevation, double chargeElevation,
++		int delayTicks, double ownForward, double ownUp)
++	{
++		double pearlAngle = Math.toRadians(pearlElevation);
++		double x = 0;
++		double y = -0.1;
++		double vx = SPEED * Math.cos(pearlAngle) + ownForward;
++		double vy = SPEED * Math.sin(pearlAngle) + ownUp;
++		
++		double chargeAngle = Math.toRadians(chargeElevation);
++		double cvx = SPEED * Math.cos(chargeAngle) + ownForward;
++		double cvy = SPEED * Math.sin(chargeAngle) + ownUp;
++		double cx = ownForward * delayTicks;
++		double cy = ownUp * delayTicks;
++		
++		double best = Double.MAX_VALUE;
++		for(int tick = 0; tick < 40; tick++)
++		{
++			vy = (vy - GRAVITY) * DRAG;
++			vx *= DRAG;
++			
++			if(tick >= delayTicks)
++			{
++				double rx = cx - x;
++				double ry = cy - y;
++				double dx = cvx - vx;
++				double dy = cvy - vy;
++				double length = dx * dx + dy * dy;
++				double t = length < 1e-9 ? 0
++					: Math.clamp(-(rx * dx + ry * dy) / length, 0, 1);
++				best = Math.min(best, Math.hypot(rx + dx * t, ry + dy * t));
++				cx += cvx;
++				cy += cvy;
++			}
++			
++			x += vx;
++			y += vy;
++		}
++		
++		return best;
++	}
 +	
 +	static Vec3 solve(Vec3 start, Vec3 ownVelocity, Vec3 target,
 +		Vec3 targetVelocity, boolean targetAirborne)
@@ -202,6 +270,119 @@ index 0000000..1263265
 +		return null;
 +	}
 +}
+diff --git a/src/main/java/net/wurstclient/hacks/PearlCatchHack.java b/src/main/java/net/wurstclient/hacks/PearlCatchHack.java
+index 33f3cff..daa6277 100644
+--- a/src/main/java/net/wurstclient/hacks/PearlCatchHack.java
++++ b/src/main/java/net/wurstclient/hacks/PearlCatchHack.java
+@@ -6,10 +6,12 @@ package net.wurstclient.hacks;
+ import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.item.Item;
+ import net.minecraft.world.item.Items;
++import net.minecraft.world.phys.Vec3;
+ import net.wurstclient.settings.CheckboxSetting;
+ import net.wurstclient.settings.SliderSetting;
+ import net.wurstclient.settings.SliderSetting.ValueDisplay;
+ import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.ChatUtils;
+ import net.wurstclient.util.InventoryUtils;
+ 
+ public final class PearlCatchHack extends MacroHack
+@@ -29,7 +31,13 @@ public final class PearlCatchHack extends MacroHack
+ 	private final CheckboxSetting restoreView =
+ 		new CheckboxSetting("Restore view", true);
+ 	
++	private final TextFieldSetting sideKey =
++		keySetting("Sideways key", "key.keyboard.o");
++	private final SliderSetting sideDelay =
++		delaySetting("Sideways charge delay", 0.1);
++	
+ 	private boolean wasDown;
++	private boolean sideWasDown;
+ 	
+ 	public PearlCatchHack()
+ 	{
+@@ -41,12 +49,15 @@ public final class PearlCatchHack extends MacroHack
+ 		addSetting(chargeDelay);
+ 		addSetting(backDelay);
+ 		addSetting(restoreView);
++		addSetting(sideKey);
++		addSetting(sideDelay);
+ 	}
+ 	
+ 	@Override
+ 	void rememberKeys()
+ 	{
+ 		wasDown = true;
++		sideWasDown = true;
+ 	}
+ 	
+ 	@Override
+@@ -55,7 +66,21 @@ public final class PearlCatchHack extends MacroHack
+ 		boolean down = isDown(key);
+ 		boolean pressed = down && !wasDown;
+ 		wasDown = down;
+-		if(!pressed || !idle)
++		
++		boolean sideDown = isDown(sideKey);
++		boolean sidePressed = sideDown && !sideWasDown;
++		sideWasDown = sideDown;
++		
++		if(!idle)
++			return;
++		
++		if(sidePressed)
++		{
++			throwSideways();
++			return;
++		}
++		
++		if(!pressed)
+ 			return;
+ 		
+ 		int pearl = find(Items.ENDER_PEARL);
+@@ -82,6 +107,42 @@ public final class PearlCatchHack extends MacroHack
+ 			() -> !restoreView.isChecked() || look(oldPitch));
+ 	}
+ 	
++	/** Throws where you look, then the wind charge slightly lower. */
++	private void throwSideways()
++	{
++		int pearl = find(Items.ENDER_PEARL);
++		int charge = find(Items.WIND_CHARGE);
++		if(pearl == -1 || charge == -1)
++			return;
++		
++		float yaw = MC.player.getYRot();
++		float oldPitch = MC.player.getXRot();
++		Vec3 own = MC.player.getDeltaMovement();
++		double yawRad = Math.toRadians(yaw);
++		double forward =
++			-Math.sin(yawRad) * own.x + Math.cos(yawRad) * own.z;
++		double up = MC.player.onGround() ? 0 : own.y;
++		int ticks = (int)Math.round(sideDelay.getValue() * 20);
++		
++		double elevation =
++			PearlAim.chargeElevation(-oldPitch, ticks, forward, up);
++		if(Double.isNaN(elevation))
++		{
++			ChatUtils.message(
++				"PearlCatch: no catch at this angle, try another.");
++			return;
++		}
++		
++		begin();
++		step(null, () -> use(pearl));
++		step(sideDelay, () -> {
++			MC.player.setYRot(yaw);
++			look((float)-elevation);
++			return use(charge);
++		});
++		step(backDelay, () -> look(oldPitch));
++	}
++	
+ 	private SliderSetting oneTick()
+ 	{
+ 		return delaySetting("tick", 0.05);
 diff --git a/src/main/java/net/wurstclient/hacks/PearlTagHack.java b/src/main/java/net/wurstclient/hacks/PearlTagHack.java
 new file mode 100644
 index 0000000..4ebe6cd
