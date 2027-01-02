@@ -1,8 +1,8 @@
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index fd23fcf..c684a82 100644
+index fd23fcf..0b687cc 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -175,6 +175,10 @@ public final class HackList implements UpdateListener
+@@ -175,6 +175,11 @@ public final class HackList implements UpdateListener
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
  	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
@@ -10,6 +10,7 @@ index fd23fcf..c684a82 100644
 +	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
 +	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
 +	public final PearlTagHack pearlTagHack = new PearlTagHack();
++	public final ReachNotifierHack reachNotifierHack = new ReachNotifierHack();
  	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
  	public final StunSlamHack stunSlamHack = new StunSlamHack();
  	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
@@ -1066,6 +1067,125 @@ index 0000000..9ac4853
 +			!e.onGround());
 +	}
 +}
+diff --git a/src/main/java/net/wurstclient/hacks/ReachNotifierHack.java b/src/main/java/net/wurstclient/hacks/ReachNotifierHack.java
+new file mode 100644
+index 0000000..22ee550
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/ReachNotifierHack.java
+@@ -0,0 +1,113 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Comparator;
++import java.util.List;
++import java.util.Locale;
++import java.util.function.Predicate;
++
++import net.minecraft.client.gui.GuiGraphics;
++import net.minecraft.tags.ItemTags;
++import net.minecraft.util.CommonColors;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.AxeItem;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.item.MaceItem;
++import net.wurstclient.Category;
++import net.wurstclient.events.GUIRenderListener;
++import net.wurstclient.hack.Hack;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.util.BlockUtils;
++import net.wurstclient.util.EntityUtils;
++
++/** Lists players that the held weapon can currently reach. */
++public final class ReachNotifierHack extends Hack implements GUIRenderListener
++{
++	private static final double SPEAR_MIN = 2;
++	private static final double SPEAR_MAX = 4.5;
++	
++	private final List<Weapon> weapons = List.of(
++		new Weapon("Sword", true, s -> s.is(ItemTags.SWORDS)),
++		new Weapon("Axe", true, s -> s.getItem() instanceof AxeItem),
++		new Weapon("Spear", true, s -> s.is(ItemTags.SPEARS)),
++		new Weapon("Mace", true, s -> s.getItem() instanceof MaceItem),
++		new Weapon("Trident", true, s -> s.is(Items.TRIDENT)),
++		new Weapon("Pickaxe", false, s -> s.is(ItemTags.PICKAXES)),
++		new Weapon("Shovel", false, s -> s.is(ItemTags.SHOVELS)),
++		new Weapon("Hoe", false, s -> s.is(ItemTags.HOES)),
++		new Weapon("Empty hand", false, ItemStack::isEmpty),
++		new Weapon("Other items", false, s -> true));
++	
++	public ReachNotifierHack()
++	{
++		super("ReachNotifier");
++		setCategory(Category.COMBAT);
++		weapons.forEach(w -> addSetting(w.setting));
++	}
++	
++	@Override
++	protected void onEnable()
++	{
++		EVENTS.add(GUIRenderListener.class, this);
++	}
++	
++	@Override
++	protected void onDisable()
++	{
++		EVENTS.remove(GUIRenderListener.class, this);
++	}
++	
++	@Override
++	public void onRenderGUI(GuiGraphics graphics, float partialTicks)
++	{
++		ItemStack held = MC.player.getMainHandItem();
++		// the first matching entry decides, so "Other items" comes last
++		Weapon weapon = weapons.stream().filter(w -> w.matches.test(held))
++			.findFirst().orElse(null);
++		if(weapon == null || !weapon.setting.isChecked())
++			return;
++		
++		boolean spear = held.is(ItemTags.SPEARS);
++		double max = spear ? SPEAR_MAX : MC.player.entityInteractionRange();
++		double min = spear ? SPEAR_MIN : 0;
++		
++		List<Entity> inReach = EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e instanceof Player)
++			.filter(e -> {
++				double distanceSq = EntityUtils.distanceToHitboxSq(e);
++				return distanceSq >= min * min && distanceSq <= max * max;
++			})
++			.filter(e -> BlockUtils
++				.hasLineOfSight(e.getBoundingBox().getCenter()))
++			.sorted(
++				Comparator.comparingDouble(EntityUtils::distanceToHitboxSq))
++			.map(e -> (Entity)e).limit(5).toList();
++		
++		int y = graphics.guiHeight() - 10;
++		for(Entity e : inReach)
++		{
++			String text = String.format(Locale.ROOT, "In reach: %s %.1f",
++				e.getName().getString(),
++				Math.sqrt(EntityUtils.distanceToHitboxSq(e)));
++			graphics.drawString(MC.font, text, 4, y, CommonColors.RED, true);
++			y -= 10;
++		}
++	}
++	
++	private static final class Weapon
++	{
++		private final CheckboxSetting setting;
++		private final Predicate<ItemStack> matches;
++		
++		private Weapon(String name, boolean checked,
++			Predicate<ItemStack> matches)
++		{
++			setting = new CheckboxSetting(name, checked);
++			this.matches = matches;
++		}
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/StunSlamHack.java b/src/main/java/net/wurstclient/hacks/StunSlamHack.java
 index 0b5dda7..55766ab 100644
 --- a/src/main/java/net/wurstclient/hacks/StunSlamHack.java
@@ -1129,10 +1249,10 @@ index 0b5dda7..55766ab 100644
  		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
  		{
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index 29d8e1b..f0d19e2 100644
+index 29d8e1b..5c4f1d3 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -91,6 +91,10 @@
+@@ -91,6 +91,11 @@
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
    "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
@@ -1140,6 +1260,7 @@ index 29d8e1b..f0d19e2 100644
 +  "description.wurst.hack.autodtap": "Places and hits two end crystals in a row next to a player.",
 +  "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
 +  "description.wurst.hack.pearltag": "Throws a pearl at a nearby player, with an optional mace follow-up.",
++  "description.wurst.hack.reachnotifier": "Shows which players your held weapon can reach.",
    "description.wurst.hack.reachswap": "Spear, axe, mace swap sequence on a key press.",
    "description.wurst.hack.stunslam": "Axe then mace on a key press.",
    "description.wurst.hack.swapbinds": "Up to 10 attribute swap keys.",
