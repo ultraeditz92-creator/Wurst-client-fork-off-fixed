@@ -10,6 +10,180 @@ index e02663c..c0c9269 100644
  	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
  	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
  	public final PearlTagHack pearlTagHack = new PearlTagHack();
+diff --git a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
+index 27bddb1..d827a5e 100644
+--- a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
++++ b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
+@@ -8,6 +8,7 @@ import java.util.Set;
+ 
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
++import net.minecraft.world.InteractionHand;
+ import net.minecraft.world.entity.Entity;
+ import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
+ import net.minecraft.world.entity.player.Player;
+@@ -44,7 +45,14 @@ public final class AutoDTapHack extends MacroHack
+ 		new SliderSetting("Min health", "In hearts. 0 = no limit.", 4, 0, 10,
+ 			0.5, ValueDisplay.DECIMAL);
+ 	
++	private final TextFieldSetting pearlKey =
++		keySetting("Pearl D-tap key", "key.keyboard.right.bracket");
++	private final SliderSetting pearlRange = new SliderSetting("Pearl range",
++		16, 6, 30, 1, ValueDisplay.INTEGER);
++	
+ 	private boolean wasDown;
++	private boolean pearlWasDown;
++	private Vec3 lastPos;
+ 	private Entity target;
+ 	private BlockPos base;
+ 	private int hits;
+@@ -58,12 +66,15 @@ public final class AutoDTapHack extends MacroHack
+ 		addSetting(secondDelay);
+ 		addSetting(placeObsidian);
+ 		addSetting(minHealth);
++		addSetting(pearlKey);
++		addSetting(pearlRange);
+ 	}
+ 	
+ 	@Override
+ 	void rememberKeys()
+ 	{
+ 		wasDown = true;
++		pearlWasDown = true;
+ 	}
+ 	
+ 	@Override
+@@ -72,16 +83,31 @@ public final class AutoDTapHack extends MacroHack
+ 		boolean down = isDown(key);
+ 		boolean pressed = down && !wasDown;
+ 		wasDown = down;
+-		if(!pressed || !idle || tooWeak())
++		
++		boolean pearlDown = isDown(pearlKey);
++		boolean pearlPressed = pearlDown && !pearlWasDown;
++		pearlWasDown = pearlDown;
++		
++		if(!idle || !pressed && !pearlPressed || tooWeak())
+ 			return;
+ 		
+ 		if(find(Items.END_CRYSTAL) == -1)
+ 			return;
+ 		
+-		target = findPlayer();
+-		if(target == null)
++		if(pearlPressed)
++		{
++			pearlThenTap();
+ 			return;
++		}
+ 		
++		target = findPlayer(range.getValue());
++		if(target != null && queueTaps())
++			begin();
++	}
++	
++	/** Queues the two crystals next to the current target. */
++	private boolean queueTaps()
++	{
+ 		base = findBase();
+ 		BlockPos spot = null;
+ 		if(base == null && placeObsidian.isChecked()
+@@ -91,22 +117,78 @@ public final class AutoDTapHack extends MacroHack
+ 		if(base == null && spot == null)
+ 		{
+ 			ChatUtils.message("AutoDTap: no place for a crystal there.");
+-			return;
++			return false;
+ 		}
+ 		
+ 		hits = 0;
+-		begin();
+-		
+ 		if(base != null)
+ 		{
+ 			step(null, this::placeCrystal);
+-			return;
++			return true;
+ 		}
+ 		
+ 		base = spot;
+ 		BlockPos floor = spot.below();
+ 		step(null, () -> rightClick(floor, find(Items.OBSIDIAN)));
+ 		stepTicks(1, this::placeCrystal);
++		return true;
++	}
++	
++	private void pearlThenTap()
++	{
++		int pearl = find(Items.ENDER_PEARL);
++		if(pearl == -1 || MC.player.getCooldowns()
++			.isOnCooldown(MC.player.getInventory().getItem(pearl)))
++			return;
++		
++		target = findPlayer(pearlRange.getValue());
++		if(target == null)
++			return;
++		
++		Vec3 own = MC.player.getDeltaMovement();
++		if(MC.player.onGround())
++			own = new Vec3(own.x, 0, own.z);
++		
++		Vec3 motion = new Vec3(target.getX() - target.xo,
++			target.getY() - target.yo, target.getZ() - target.zo);
++		Vec3 aim = PearlAim.solve(
++			MC.player.getEyePosition().subtract(0, 0.1, 0), own,
++			target.position().add(0, 0.5, 0), motion, !target.onGround());
++		if(aim == null)
++		{
++			ChatUtils.message("AutoDTap: the pearl can't reach them.");
++			return;
++		}
++		
++		lastPos = MC.player.position();
++		waitTicks = 60;
++		begin();
++		step(null, () -> {
++			if(!select(pearl))
++				return false;
++			
++			PearlTagHack.look(aim);
++			MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++			return true;
++		});
++		stepTicks(1, this::awaitArrival);
++	}
++	
++	/** Starts the crystals once the pearl has teleported us. */
++	private boolean awaitArrival()
++	{
++		if(!target.isAlive() || --waitTicks <= 0)
++			return false;
++		
++		Vec3 pos = MC.player.position();
++		boolean arrived = pos.distanceTo(lastPos) > 2.5;
++		lastPos = pos;
++		
++		if(arrived)
++			return !tooWeak() && queueTaps();
++		
++		stepTicks(1, this::awaitArrival);
++		return true;
+ 	}
+ 	
+ 	private boolean placeCrystal()
+@@ -159,10 +241,10 @@ public final class AutoDTapHack extends MacroHack
+ 			&& MC.player.getHealth() <= minHealth.getValueF() * 2;
+ 	}
+ 	
+-	private Entity findPlayer()
++	private Entity findPlayer(double maxRange)
+ 	{
+ 		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
+-		double maxSq = range.getValueSq();
++		double maxSq = maxRange * maxRange;
+ 		
+ 		return EntityUtils.getMeleeAttackableEntities()
+ 			.filter(e -> e instanceof Player p && (names.isEmpty()
 diff --git a/src/main/java/net/wurstclient/hacks/WebEscapeHack.java b/src/main/java/net/wurstclient/hacks/WebEscapeHack.java
 new file mode 100644
 index 0000000..68b92b5
