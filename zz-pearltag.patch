@@ -1,12 +1,13 @@
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index fd23fcf..0b687cc 100644
+index fd23fcf..bc85361 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -175,6 +175,11 @@ public final class HackList implements UpdateListener
+@@ -175,6 +175,12 @@ public final class HackList implements UpdateListener
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
  	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
 +	public final AutoDTapHack autoDTapHack = new AutoDTapHack();
++	public final CartComboHack cartComboHack = new CartComboHack();
 +	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
 +	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
 +	public final PearlTagHack pearlTagHack = new PearlTagHack();
@@ -14,6 +15,116 @@ index fd23fcf..0b687cc 100644
  	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
  	public final StunSlamHack stunSlamHack = new StunSlamHack();
  	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
+diff --git a/src/main/java/net/wurstclient/hacks/ArrowAim.java b/src/main/java/net/wurstclient/hacks/ArrowAim.java
+new file mode 100644
+index 0000000..01e4380
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/ArrowAim.java
+@@ -0,0 +1,104 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++/**
++ * Pure arrow ballistics in the vertical plane through the target. Units are
++ * blocks, ticks and degrees above the horizon.
++ */
++final class ArrowAim
++{
++	private static final double GRAVITY = 0.05;
++	private static final double DRAG = 0.99;
++	private static final int MAX_TICKS = 80;
++	
++	record Shot(int drawTicks, double elevation, double flightTicks)
++	{}
++	
++	private ArrowAim()
++	{}
++	
++	/** Launch speed of a bow drawn for the given number of ticks. */
++	static double bowSpeed(int drawTicks)
++	{
++		double f = drawTicks / 20.0;
++		return 3 * Math.min(1, (f * f + 2 * f) / 3);
++	}
++	
++	/**
++	 * Finds the hardest bow draw whose arrow reaches the point no sooner than
++	 * minTicks, preferring flat shots over lobs. Returns null if none does.
++	 */
++	static Shot bowShot(double distance, double height, double minTicks)
++	{
++		for(boolean lob : new boolean[]{false, true})
++			for(int draw = 20; draw >= 3; draw--)
++			{
++				Shot shot =
++					solve(distance, height, bowSpeed(draw), draw, lob);
++				if(shot != null && shot.flightTicks() >= minTicks)
++					return shot;
++			}
++		
++		return null;
++	}
++	
++	/** The flat (or lobbed) shot through the point, or null. */
++	static Shot solve(double distance, double height, double speed,
++		int drawTicks, boolean lob)
++	{
++		double lastError = Double.NaN;
++		int found = 0;
++		
++		for(int i = -800; i <= 850; i++)
++		{
++			double elevation = i / 10.0;
++			double[] hit = heightAt(distance, speed, elevation);
++			if(hit == null)
++			{
++				lastError = Double.NaN;
++				continue;
++			}
++			
++			double error = hit[0] - height;
++			if(!Double.isNaN(lastError) && lastError < 0 != error < 0)
++			{
++				found++;
++				if(found == (lob ? 2 : 1) && Math.abs(error) < 0.4)
++					return new Shot(drawTicks, elevation, hit[1]);
++			}
++			
++			lastError = error;
++		}
++		
++		return null;
++	}
++	
++	/** Height and tick at which the arrow passes the distance, or null. */
++	private static double[] heightAt(double distance, double speed,
++		double elevation)
++	{
++		double angle = Math.toRadians(elevation);
++		double x = 0;
++		double y = 0;
++		double vx = speed * Math.cos(angle);
++		double vy = speed * Math.sin(angle);
++		
++		for(int tick = 0; tick < MAX_TICKS; tick++)
++		{
++			if(x + vx >= distance)
++			{
++				double part = (distance - x) / vx;
++				return new double[]{y + vy * part, tick + part};
++			}
++			
++			x += vx;
++			y += vy;
++			vx *= DRAG;
++			vy = vy * DRAG - GRAVITY;
++		}
++		
++		return null;
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
 new file mode 100644
 index 0000000..27bddb1
@@ -376,6 +487,393 @@ index 0000000..3bf3c44
 +			.orElse(0) > 0;
 +	}
 +}
+diff --git a/src/main/java/net/wurstclient/hacks/CartComboHack.java b/src/main/java/net/wurstclient/hacks/CartComboHack.java
+new file mode 100644
+index 0000000..3aa5428
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/CartComboHack.java
+@@ -0,0 +1,381 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Comparator;
++import java.util.Set;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.core.Direction;
++import net.minecraft.core.registries.Registries;
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.CrossbowItem;
++import net.minecraft.world.item.Item;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.item.enchantment.EnchantmentHelper;
++import net.minecraft.world.item.enchantment.Enchantments;
++import net.minecraft.world.phys.AABB;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.Vec3;
++import net.wurstclient.mixinterface.IKeyMapping;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.ChatUtils;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.InteractionSimulator;
++import net.wurstclient.util.InventoryUtils;
++
++/** TNT minecart combos: Flame bow ("insta") and crossbow through fire. */
++public final class CartComboHack extends MacroHack
++{
++	private static final double REACH = 4.5;
++	private static final double MIN_SELF_DISTANCE = 2;
++	private static final double CART_HEIGHT = 0.35;
++	private static final double CROSSBOW_SPEED = 3.15;
++	
++	private final TextFieldSetting bowKey =
++		keySetting("Insta cart key", "key.keyboard.period");
++	private final TextFieldSetting crossbowKey =
++		keySetting("Crossbow cart key", "key.keyboard.apostrophe");
++	private final SliderSetting range = new SliderSetting("Target range", 6, 3,
++		8, 0.5, ValueDisplay.DECIMAL);
++	private final SliderSetting railDelay =
++		delaySetting("Delay before rail", 0.05);
++	private final SliderSetting cartDelay =
++		delaySetting("Delay before cart", 0.1);
++	private final SliderSetting fireDelay =
++		delaySetting("Delay before fire", 0.1);
++	private final SliderSetting shotDelay =
++		delaySetting("Delay before crossbow shot", 0.15);
++	private final SliderSetting margin =
++		delaySetting("Arrow lands after cart by", 0.15);
++	private final SliderSetting minHealth =
++		new SliderSetting("Min health", "In hearts. 0 = no limit.", 5, 0, 10,
++			0.5, ValueDisplay.DECIMAL);
++	
++	private boolean bowWasDown;
++	private boolean crossbowWasDown;
++	private boolean drawing;
++	
++	public CartComboHack()
++	{
++		super("CartCombo");
++		addSetting(bowKey);
++		addSetting(crossbowKey);
++		addSetting(range);
++		addSetting(railDelay);
++		addSetting(cartDelay);
++		addSetting(fireDelay);
++		addSetting(shotDelay);
++		addSetting(margin);
++		addSetting(minHealth);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		bowWasDown = true;
++		crossbowWasDown = true;
++	}
++	
++	@Override
++	void onFinish()
++	{
++		if(!drawing)
++			return;
++		
++		drawing = false;
++		IKeyMapping.get(MC.options.keyUse).resetDownState();
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		// holding the use key keeps the bow drawn
++		if(drawing)
++			MC.options.keyUse.setDown(true);
++		
++		boolean bow = isDown(bowKey);
++		boolean bowPressed = bow && !bowWasDown;
++		bowWasDown = bow;
++		
++		boolean crossbow = isDown(crossbowKey);
++		boolean crossbowPressed = crossbow && !crossbowWasDown;
++		crossbowWasDown = crossbow;
++		
++		if(!idle || !bowPressed && !crossbowPressed)
++			return;
++		
++		if(minHealth.getValue() > 0
++			&& MC.player.getHealth() <= minHealth.getValueF() * 2)
++			return;
++		
++		if(find(Items.RAIL) == -1 || find(Items.TNT_MINECART) == -1)
++		{
++			ChatUtils.message("CartCombo: need rails and a TNT minecart.");
++			return;
++		}
++		
++		Entity target = findPlayer();
++		if(target == null)
++			return;
++		
++		if(bowPressed)
++			instaCart(target);
++		else
++			crossbowCart(target);
++	}
++	
++	private void instaCart(Entity target)
++	{
++		int bow = InventoryUtils.indexOf(this::isFlameBow, 9);
++		if(bow == -1 || InventoryUtils.indexOf(Items.ARROW) == -1)
++		{
++			ChatUtils.message("CartCombo: need a Flame bow and arrows.");
++			return;
++		}
++		
++		BlockPos rail = findRailSpot(target);
++		if(rail == null)
++		{
++			noSpot();
++			return;
++		}
++		
++		// the cart has to exist before the arrow gets there
++		int needed = ticks(railDelay) + ticks(cartDelay) + ticks(margin);
++		ArrowAim.Shot shot = aimAt(rail, needed);
++		if(shot == null)
++		{
++			ChatUtils.message("CartCombo: no shot is slow enough for that.");
++			return;
++		}
++		
++		Vec3 look = direction(rail, shot.elevation());
++		
++		begin();
++		step(null, () -> {
++			if(!select(bow))
++				return false;
++			
++			PearlTagHack.look(look);
++			drawing = true;
++			MC.options.keyUse.setDown(true);
++			MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++			return true;
++		});
++		stepTicks(shot.drawTicks(), () -> {
++			PearlTagHack.look(look);
++			drawing = false;
++			MC.gameMode.releaseUsingItem(MC.player);
++			IKeyMapping.get(MC.options.keyUse).resetDownState();
++			return true;
++		});
++		step(railDelay, () -> placeRail(rail));
++		step(cartDelay, () -> placeCart(rail));
++		step(oneTick(), () -> true);
++	}
++	
++	private void crossbowCart(Entity target)
++	{
++		int crossbow = InventoryUtils.indexOf(s -> s.is(Items.CROSSBOW)
++			&& CrossbowItem.isCharged(s), 9);
++		int lighter = find(Items.FLINT_AND_STEEL);
++		if(crossbow == -1 || lighter == -1)
++		{
++			ChatUtils.message(
++				"CartCombo: need a loaded crossbow and flint and steel.");
++			return;
++		}
++		
++		BlockPos rail = findRailSpot(target);
++		if(rail == null)
++		{
++			noSpot();
++			return;
++		}
++		
++		ArrowAim.Shot shot =
++			ArrowAim.solve(horizontal(rail), height(rail), CROSSBOW_SPEED, 0,
++				false);
++		BlockPos fire = findFireSpot(rail);
++		if(shot == null || fire == null)
++		{
++			ChatUtils.message(
++				"CartCombo: no spot for fire between you and the cart.");
++			return;
++		}
++		
++		Vec3 look = direction(rail, shot.elevation());
++		
++		begin();
++		step(railDelay, () -> placeRail(rail));
++		step(cartDelay, () -> placeCart(rail));
++		step(fireDelay,
++			() -> rightClick(fire.below(), top(fire.below()), lighter));
++		step(shotDelay, () -> {
++			if(!select(crossbow)
++				|| !MC.level.getBlockState(fire).is(
++					net.minecraft.world.level.block.Blocks.FIRE))
++				return false;
++			
++			PearlTagHack.look(look);
++			MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++			return true;
++		});
++		step(oneTick(), () -> true);
++	}
++	
++	private static void noSpot()
++	{
++		ChatUtils.message("CartCombo: no place for a rail next to them.");
++	}
++	
++	private boolean placeRail(BlockPos rail)
++	{
++		return rightClick(rail.below(), top(rail.below()), find(Items.RAIL));
++	}
++	
++	private boolean placeCart(BlockPos rail)
++	{
++		Vec3 hit = new Vec3(rail.getX() + 0.5, rail.getY() + 0.125,
++			rail.getZ() + 0.5);
++		return rightClick(rail, hit, find(Items.TNT_MINECART));
++	}
++	
++	private boolean rightClick(BlockPos pos, Vec3 hit, int slot)
++	{
++		if(!select(slot))
++			return false;
++		
++		PearlTagHack.look(hit.subtract(MC.player.getEyePosition()));
++		InteractionSimulator.rightClickBlock(
++			new BlockHitResult(hit, Direction.UP, pos, false));
++		return true;
++	}
++	
++	private Entity findPlayer()
++	{
++		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
++		double maxSq = range.getValueSq();
++		
++		return EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e instanceof Player p && (names.isEmpty()
++				|| names.contains(p.getName().getString().toLowerCase())))
++			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= maxSq)
++			.min(Comparator
++				.comparingDouble(EntityUtils::distanceToHitboxSq))
++			.orElse(null);
++	}
++	
++	/** A free spot by the target that we can reach, closest to them. */
++	private BlockPos findRailSpot(Entity target)
++	{
++		BlockPos feet = target.blockPosition();
++		Vec3 eyes = MC.player.getEyePosition();
++		
++		return BlockPos
++			.betweenClosedStream(feet.offset(-1, -1, -1), feet.offset(1, 0, 1))
++			.map(BlockPos::immutable).filter(this::isFreeOnSolid)
++			.filter(p -> eyes.distanceTo(Vec3.atBottomCenterOf(p)) <= REACH)
++			.filter(p -> MC.player.position().distanceTo(
++				Vec3.atBottomCenterOf(p)) >= MIN_SELF_DISTANCE)
++			.min(Comparator
++				.comparingDouble((BlockPos p) -> Vec3.atBottomCenterOf(p)
++					.distanceToSqr(target.position()))
++				.thenComparingDouble(
++					p -> Vec3.atBottomCenterOf(p).distanceToSqr(eyes)))
++			.orElse(null);
++	}
++	
++	/** A spot next to the rail that the arrow passes through. */
++	private BlockPos findFireSpot(BlockPos rail)
++	{
++		Vec3 eyes = MC.player.getEyePosition();
++		Vec3 cart = cartCenter(rail);
++		
++		return BlockPos
++			.betweenClosedStream(rail.offset(-1, 0, -1), rail.offset(1, 0, 1))
++			.map(BlockPos::immutable).filter(p -> !p.equals(rail))
++			.filter(this::isFreeOnSolid)
++			.filter(p -> !new AABB(p).intersects(MC.player.getBoundingBox()))
++			.filter(p -> new AABB(p).clip(eyes, cart).isPresent())
++			.filter(p -> eyes.distanceTo(top(p.below())) <= REACH).findFirst()
++			.orElse(null);
++	}
++	
++	private boolean isFreeOnSolid(BlockPos pos)
++	{
++		BlockPos floor = pos.below();
++		return MC.level.getBlockState(pos).isAir() && MC.level
++			.getBlockState(floor).isFaceSturdy(MC.level, floor, Direction.UP);
++	}
++	
++	private static Vec3 cartCenter(BlockPos rail)
++	{
++		return new Vec3(rail.getX() + 0.5, rail.getY() + CART_HEIGHT,
++			rail.getZ() + 0.5);
++	}
++	
++	private static double horizontal(BlockPos rail)
++	{
++		Vec3 d = cartCenter(rail).subtract(MC.player.getEyePosition());
++		return Math.hypot(d.x, d.z);
++	}
++	
++	/** Height of the cart relative to where arrows spawn. */
++	private static double height(BlockPos rail)
++	{
++		return cartCenter(rail).y - (MC.player.getEyeY() - 0.1);
++	}
++	
++	private static ArrowAim.Shot aimAt(BlockPos rail, int minTicks)
++	{
++		return ArrowAim.bowShot(horizontal(rail), height(rail), minTicks);
++	}
++	
++	private static Vec3 direction(BlockPos rail, double elevation)
++	{
++		Vec3 d = cartCenter(rail).subtract(MC.player.getEyePosition());
++		double flat = Math.hypot(d.x, d.z);
++		double angle = Math.toRadians(elevation);
++		
++		return new Vec3(d.x / flat * Math.cos(angle), Math.sin(angle),
++			d.z / flat * Math.cos(angle));
++	}
++	
++	private static Vec3 top(BlockPos pos)
++	{
++		return Vec3.atCenterOf(pos).add(0, 0.5, 0);
++	}
++	
++	private static int ticks(SliderSetting delay)
++	{
++		return (int)Math.round(delay.getValue() * 20);
++	}
++	
++	private static SliderSetting oneTick()
++	{
++		return delaySetting("tick", 0.05);
++	}
++	
++	private static int find(Item item)
++	{
++		return InventoryUtils.indexOf(s -> s.is(item), 9);
++	}
++	
++	private boolean isFlameBow(ItemStack stack)
++	{
++		return stack.is(Items.BOW) && MC.level.registryAccess()
++			.lookup(Registries.ENCHANTMENT)
++			.flatMap(registry -> registry.get(Enchantments.FLAME))
++			.map(holder -> EnchantmentHelper
++				.getItemEnchantmentLevel(holder, stack))
++			.orElse(0) > 0;
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java b/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
 new file mode 100644
 index 0000000..5c1e135
@@ -584,7 +1082,7 @@ index 0000000..5c1e135
 +	}
 +}
 diff --git a/src/main/java/net/wurstclient/hacks/MacroHack.java b/src/main/java/net/wurstclient/hacks/MacroHack.java
-index ce565c2..d68237e 100644
+index ce565c2..1053d83 100644
 --- a/src/main/java/net/wurstclient/hacks/MacroHack.java
 +++ b/src/main/java/net/wurstclient/hacks/MacroHack.java
 @@ -153,6 +153,11 @@ abstract class MacroHack extends Hack implements HandleInputListener
@@ -599,6 +1097,20 @@ index ce565c2..d68237e 100644
  	/** Goes back to whatever was held before the combo. */
  	private void finish()
  	{
+@@ -160,8 +165,13 @@ abstract class MacroHack extends Hack implements HandleInputListener
+ 		if(startSlot != -1 && MC.player != null)
+ 			MC.player.getInventory().setSelectedSlot(startSlot);
+ 		startSlot = -1;
++		onFinish();
+ 	}
+ 	
++	/** Extra cleanup when a combo ends or is cancelled. */
++	void onFinish()
++	{}
++	
+ 	static boolean select(int slot)
+ 	{
+ 		if(slot < 0 || slot > 8)
 diff --git a/src/main/java/net/wurstclient/hacks/PearlAim.java b/src/main/java/net/wurstclient/hacks/PearlAim.java
 new file mode 100644
 index 0000000..aa675c8
@@ -1249,14 +1761,15 @@ index 0b5dda7..55766ab 100644
  		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
  		{
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index 29d8e1b..5c4f1d3 100644
+index 29d8e1b..27c9d26 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -91,6 +91,11 @@
+@@ -91,6 +91,12 @@
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
    "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
 +  "description.wurst.hack.elytramace": "Swaps elytra for a chestplate mid-dive and smashes with a mace.",
++  "description.wurst.hack.cartcombo": "TNT minecart combos with a Flame bow or a crossbow.",
 +  "description.wurst.hack.autodtap": "Places and hits two end crystals in a row next to a player.",
 +  "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
 +  "description.wurst.hack.pearltag": "Throws a pearl at a nearby player, with an optional mace follow-up.",
