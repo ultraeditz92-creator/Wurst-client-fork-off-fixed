@@ -1,12 +1,13 @@
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index fd23fcf..bc85361 100644
+index fd23fcf..e02663c 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -175,6 +175,12 @@ public final class HackList implements UpdateListener
+@@ -175,6 +175,13 @@ public final class HackList implements UpdateListener
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
  	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
 +	public final AutoDTapHack autoDTapHack = new AutoDTapHack();
++	public final AutoWebHack autoWebHack = new AutoWebHack();
 +	public final CartComboHack cartComboHack = new CartComboHack();
 +	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
 +	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
@@ -485,6 +486,232 @@ index 0000000..3bf3c44
 +			.map(holder -> EnchantmentHelper
 +				.getItemEnchantmentLevel(holder, stack))
 +			.orElse(0) > 0;
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/AutoWebHack.java b/src/main/java/net/wurstclient/hacks/AutoWebHack.java
+new file mode 100644
+index 0000000..d6f7d9e
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/AutoWebHack.java
+@@ -0,0 +1,220 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Comparator;
++import java.util.Set;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.core.Direction;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.level.ClipContext;
++import net.minecraft.world.level.block.Blocks;
++import net.minecraft.world.phys.AABB;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.HitResult;
++import net.minecraft.world.phys.Vec3;
++import net.minecraft.world.phys.shapes.VoxelShape;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.InteractionSimulator;
++import net.wurstclient.util.InventoryUtils;
++
++/** Puts a cobweb where a player stands, using only clickable block faces. */
++public final class AutoWebHack extends MacroHack
++{
++	private static final double[] FACE_POINTS = {0.5, 0.2, 0.8};
++	
++	private final CheckboxSetting auto = new CheckboxSetting("Auto",
++		"Places by itself when a player is in range.", true);
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.left.bracket");
++	private final SliderSetting range = new SliderSetting("Reach", 4.5, 2, 4.5,
++		0.1, ValueDisplay.DECIMAL);
++	private final SliderSetting delay = delaySetting("Delay before placing",
++		0.1);
++	private final SliderSetting cooldownTime =
++		delaySetting("Pause between webs", 1);
++	
++	private boolean wasDown;
++	private int cooldown;
++	
++	public AutoWebHack()
++	{
++		super("AutoWeb");
++		addSetting(auto);
++		addSetting(key);
++		addSetting(range);
++		addSetting(delay);
++		addSetting(cooldownTime);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(cooldown > 0)
++			cooldown--;
++		
++		// don't interrupt eating, blocking or drawing a bow
++		if(!idle || MC.screen != null || MC.player.isUsingItem())
++			return;
++		
++		if(!pressed && !(auto.isChecked() && cooldown == 0))
++			return;
++		
++		int web = InventoryUtils.indexOf(s -> s.is(Items.COBWEB), 9);
++		if(web == -1)
++			return;
++		
++		Entity target = findPlayer();
++		if(target == null || findClick(target) == null)
++			return;
++		
++		cooldown = (int)Math.round(cooldownTime.getValue() * 20);
++		float yaw = MC.player.getYRot();
++		float pitch = MC.player.getXRot();
++		
++		begin();
++		step(delay, () -> {
++			// they may have moved during the delay
++			BlockHitResult click = findClick(target);
++			if(click == null || !select(web))
++				return false;
++			
++			PearlTagHack.look(
++				click.getLocation().subtract(MC.player.getEyePosition()));
++			InteractionSimulator.rightClickBlock(click);
++			return true;
++		});
++		stepTicks(1, () -> {
++			MC.player.setYRot(yaw);
++			MC.player.setXRot(pitch);
++			return true;
++		});
++	}
++	
++	private Entity findPlayer()
++	{
++		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
++		
++		return EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e instanceof Player p && (names.isEmpty()
++				|| names.contains(p.getName().getString().toLowerCase())))
++			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= 36)
++			.min(Comparator
++				.comparingDouble(EntityUtils::distanceToHitboxSq))
++			.orElse(null);
++	}
++	
++	/**
++	 * The click that would put a web into the block at the target's feet, or
++	 * into the one above if the feet are inside a slab or similar.
++	 */
++	private BlockHitResult findClick(Entity target)
++	{
++		BlockPos feet = BlockPos.containing(target.getX(), target.getY(),
++			target.getZ());
++		
++		// already caught
++		if(MC.level.getBlockState(feet).is(Blocks.COBWEB)
++			|| MC.level.getBlockState(feet.above()).is(Blocks.COBWEB))
++			return null;
++		
++		for(BlockPos cell : new BlockPos[]{feet, feet.above()})
++		{
++			if(!MC.level.getBlockState(cell).canBeReplaced()
++				|| !new AABB(cell).intersects(target.getBoundingBox()))
++				continue;
++			
++			for(Direction side : Direction.values())
++			{
++				BlockHitResult click =
++					clickOn(cell.relative(side), side.getOpposite());
++				if(click != null)
++					return click;
++			}
++		}
++		
++		return null;
++	}
++	
++	/** A visible point on that face of the block, as a normal click. */
++	private BlockHitResult clickOn(BlockPos pos, Direction face)
++	{
++		var state = MC.level.getBlockState(pos);
++		VoxelShape shape = state.getShape(MC.level, pos);
++		if(shape.isEmpty() || state.canBeReplaced())
++			return null;
++		
++		AABB box = shape.bounds().move(pos);
++		Vec3 eyes = MC.player.getEyePosition();
++		
++		for(double a : FACE_POINTS)
++			for(double b : FACE_POINTS)
++			{
++				Vec3 point = pointOnFace(box, face, a, b);
++				if(eyes.distanceTo(point) > range.getValue())
++					continue;
++				
++				// aim a hair into the block so the ray actually hits it
++				Vec3 end = point.subtract(face.getStepX() * 0.001,
++					face.getStepY() * 0.001, face.getStepZ() * 0.001);
++				BlockHitResult hit = MC.level.clip(
++					new ClipContext(eyes, end, ClipContext.Block.OUTLINE,
++						ClipContext.Fluid.NONE, MC.player));
++				
++				if(hit.getType() == HitResult.Type.BLOCK
++					&& hit.getBlockPos().equals(pos)
++					&& hit.getDirection() == face
++					&& !entityInWay(eyes, hit.getLocation()))
++					return hit;
++			}
++		
++		return null;
++	}
++	
++	/** In the vanilla game a player in front of a block takes the click. */
++	private boolean entityInWay(Vec3 from, Vec3 to)
++	{
++		return MC.level
++			.getEntities(MC.player, new AABB(from, to).inflate(1),
++				e -> e.isPickable() && !e.isSpectator())
++			.stream()
++			.anyMatch(e -> e.getBoundingBox().clip(from, to).isPresent());
++	}
++	
++	private static Vec3 pointOnFace(AABB box, Direction face, double a,
++		double b)
++	{
++		double x = box.minX + box.getXsize() * a;
++		double y = box.minY + box.getYsize() * b;
++		double z = box.minZ + box.getZsize() * b;
++		
++		return switch(face)
++		{
++			case UP -> new Vec3(x, box.maxY, z);
++			case DOWN -> new Vec3(x, box.minY, z);
++			case EAST -> new Vec3(box.maxX, y,
++				box.minZ + box.getZsize() * a);
++			case WEST -> new Vec3(box.minX, y,
++				box.minZ + box.getZsize() * a);
++			case SOUTH -> new Vec3(x, y, box.maxZ);
++			case NORTH -> new Vec3(x, y, box.minZ);
++		};
 +	}
 +}
 diff --git a/src/main/java/net/wurstclient/hacks/CartComboHack.java b/src/main/java/net/wurstclient/hacks/CartComboHack.java
@@ -1761,14 +1988,15 @@ index 0b5dda7..55766ab 100644
  		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
  		{
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index 29d8e1b..27c9d26 100644
+index 29d8e1b..aab568c 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -91,6 +91,12 @@
+@@ -91,6 +91,13 @@
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
    "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
 +  "description.wurst.hack.elytramace": "Swaps elytra for a chestplate mid-dive and smashes with a mace.",
++  "description.wurst.hack.autoweb": "Places a cobweb at a nearby player's feet.",
 +  "description.wurst.hack.cartcombo": "TNT minecart combos with a Flame bow or a crossbow.",
 +  "description.wurst.hack.autodtap": "Places and hits two end crystals in a row next to a player.",
 +  "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
