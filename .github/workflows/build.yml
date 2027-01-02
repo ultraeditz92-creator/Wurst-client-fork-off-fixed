@@ -21,8 +21,10 @@ jobs:
           chmod +x gradlew
           ./gradlew spotlessApply
           ./gradlew build
+          rm build/libs/*-sources.jar
+          mv build/libs/*.jar build/libs/TestAim-PvP-1.21.11.jar
         working-directory: wurst
       - uses: actions/upload-artifact@v7
         with:
-          name: mod
-          path: wurst/build/libs/*.jar
+          name: TestAim-PvP
+          path: wurst/build/libs/TestAim-PvP-1.21.11.jar
