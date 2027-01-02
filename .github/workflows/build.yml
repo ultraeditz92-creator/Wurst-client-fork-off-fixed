@@ -22,9 +22,9 @@ jobs:
           ./gradlew spotlessApply
           ./gradlew build
           rm build/libs/*-sources.jar
-          mv build/libs/*.jar build/libs/TestAim-PvP-1.21.11.jar
+          mv build/libs/*.jar build/libs/Wurst-test-extra.jar
         working-directory: wurst
       - uses: actions/upload-artifact@v7
         with:
-          name: TestAim-PvP
-          path: wurst/build/libs/TestAim-PvP-1.21.11.jar
+          name: Wurst-test-extra
+          path: wurst/build/libs/Wurst-test-extra.jar
