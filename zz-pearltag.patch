@@ -1,17 +1,280 @@
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index fd23fcf..2e1cc8d 100644
+index fd23fcf..c684a82 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -175,6 +175,9 @@ public final class HackList implements UpdateListener
+@@ -175,6 +175,10 @@ public final class HackList implements UpdateListener
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
  	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
++	public final AutoDTapHack autoDTapHack = new AutoDTapHack();
 +	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
 +	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
 +	public final PearlTagHack pearlTagHack = new PearlTagHack();
  	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
  	public final StunSlamHack stunSlamHack = new StunSlamHack();
  	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
+diff --git a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
+new file mode 100644
+index 0000000..27bddb1
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
+@@ -0,0 +1,256 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Comparator;
++import java.util.Set;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.core.Direction;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.Item;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.level.block.Blocks;
++import net.minecraft.world.phys.AABB;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.Vec3;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.ChatUtils;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.InteractionSimulator;
++import net.wurstclient.util.InventoryUtils;
++
++/** Places and hits two end crystals in a row next to a player. */
++public final class AutoDTapHack extends MacroHack
++{
++	private static final double REACH = 4.5;
++	private static final double HIT_REACH = 3;
++	
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.comma");
++	private final SliderSetting range = new SliderSetting("Target range", 6, 3,
++		8, 0.5, ValueDisplay.DECIMAL);
++	private final SliderSetting secondDelay =
++		delaySetting("Delay before second crystal", 0.5);
++	private final CheckboxSetting placeObsidian =
++		new CheckboxSetting("Place obsidian if needed", true);
++	private final SliderSetting minHealth =
++		new SliderSetting("Min health", "In hearts. 0 = no limit.", 4, 0, 10,
++			0.5, ValueDisplay.DECIMAL);
++	
++	private boolean wasDown;
++	private Entity target;
++	private BlockPos base;
++	private int hits;
++	private int waitTicks;
++	
++	public AutoDTapHack()
++	{
++		super("AutoDTap");
++		addSetting(key);
++		addSetting(range);
++		addSetting(secondDelay);
++		addSetting(placeObsidian);
++		addSetting(minHealth);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle || tooWeak())
++			return;
++		
++		if(find(Items.END_CRYSTAL) == -1)
++			return;
++		
++		target = findPlayer();
++		if(target == null)
++			return;
++		
++		base = findBase();
++		BlockPos spot = null;
++		if(base == null && placeObsidian.isChecked()
++			&& find(Items.OBSIDIAN) != -1)
++			spot = findObsidianSpot();
++		
++		if(base == null && spot == null)
++		{
++			ChatUtils.message("AutoDTap: no place for a crystal there.");
++			return;
++		}
++		
++		hits = 0;
++		begin();
++		
++		if(base != null)
++		{
++			step(null, this::placeCrystal);
++			return;
++		}
++		
++		base = spot;
++		BlockPos floor = spot.below();
++		step(null, () -> rightClick(floor, find(Items.OBSIDIAN)));
++		stepTicks(1, this::placeCrystal);
++	}
++	
++	private boolean placeCrystal()
++	{
++		if(!target.isAlive() || tooWeak() || !canHoldCrystal(base)
++			|| !rightClick(base, find(Items.END_CRYSTAL)))
++			return false;
++		
++		waitTicks = 10;
++		stepTicks(1, this::hitCrystal);
++		return true;
++	}
++	
++	/** Waits for the server to spawn the crystal, then attacks it. */
++	private boolean hitCrystal()
++	{
++		EndCrystal crystal = MC.level
++			.getEntitiesOfClass(EndCrystal.class, new AABB(base.above()))
++			.stream().findFirst().orElse(null);
++		
++		if(crystal == null)
++		{
++			if(--waitTicks <= 0)
++				return false;
++			
++			stepTicks(1, this::hitCrystal);
++			return true;
++		}
++		
++		if(EntityUtils.distanceToHitboxSq(crystal) > HIT_REACH * HIT_REACH
++			|| tooWeak())
++			return false;
++		
++		PearlTagHack.look(crystal.getBoundingBox().getCenter()
++			.subtract(MC.player.getEyePosition()));
++		attack(crystal);
++		
++		if(++hits < 2)
++		{
++			int ticks = (int)Math.round(secondDelay.getValue() * 20);
++			stepTicks(Math.max(1, ticks), this::placeCrystal);
++		}
++		
++		return true;
++	}
++	
++	private boolean tooWeak()
++	{
++		return minHealth.getValue() > 0
++			&& MC.player.getHealth() <= minHealth.getValueF() * 2;
++	}
++	
++	private Entity findPlayer()
++	{
++		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
++		double maxSq = range.getValueSq();
++		
++		return EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e instanceof Player p && (names.isEmpty()
++				|| names.contains(p.getName().getString().toLowerCase())))
++			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= maxSq)
++			.min(Comparator
++				.comparingDouble(EntityUtils::distanceToHitboxSq))
++			.orElse(null);
++	}
++	
++	/** Existing obsidian or bedrock next to the target, lowest first. */
++	private BlockPos findBase()
++	{
++		return around().filter(this::isCrystalBlock)
++			.filter(this::canHoldCrystal).filter(this::isInReach)
++			.min(order()).orElse(null);
++	}
++	
++	/** An empty spot with a solid block below, to put obsidian into. */
++	private BlockPos findObsidianSpot()
++	{
++		return around()
++			.filter(p -> MC.level.getBlockState(p).canBeReplaced())
++			.filter(p -> !MC.level.getBlockState(p.below()).canBeReplaced())
++			.filter(this::canHoldCrystal)
++			.filter(p -> MC.level.getEntities((Entity)null, new AABB(p))
++				.isEmpty())
++			.filter(p -> isInReach(p.below()) && isInReach(p)).min(order())
++			.orElse(null);
++	}
++	
++	private java.util.stream.Stream<BlockPos> around()
++	{
++		BlockPos feet = target.blockPosition();
++		return BlockPos
++			.betweenClosedStream(feet.offset(-2, -2, -2), feet.offset(2, 0, 2))
++			.map(BlockPos::immutable);
++	}
++	
++	/** Lower blocks first since they hurt more, then closest to the target. */
++	private Comparator<BlockPos> order()
++	{
++		Vec3 pos = target.position();
++		return Comparator.<BlockPos> comparingInt(BlockPos::getY)
++			.thenComparingDouble(
++				p -> Vec3.atCenterOf(p.above()).distanceToSqr(pos));
++	}
++	
++	private boolean isCrystalBlock(BlockPos pos)
++	{
++		var state = MC.level.getBlockState(pos);
++		return state.is(Blocks.OBSIDIAN) || state.is(Blocks.BEDROCK);
++	}
++	
++	private boolean canHoldCrystal(BlockPos pos)
++	{
++		BlockPos above = pos.above();
++		AABB space = new AABB(above).expandTowards(0, 1, 0);
++		return MC.level.getBlockState(above).isAir()
++			&& MC.level.getEntities((Entity)null, space).isEmpty();
++	}
++	
++	private boolean isInReach(BlockPos pos)
++	{
++		return MC.player.getEyePosition()
++			.distanceToSqr(top(pos)) <= REACH * REACH;
++	}
++	
++	private static Vec3 top(BlockPos pos)
++	{
++		return Vec3.atCenterOf(pos).add(0, 0.5, 0);
++	}
++	
++	/** Looks at the top of a block and right-clicks it with the slot. */
++	private boolean rightClick(BlockPos pos, int slot)
++	{
++		if(!select(slot))
++			return false;
++		
++		Vec3 hit = top(pos);
++		PearlTagHack.look(hit.subtract(MC.player.getEyePosition()));
++		InteractionSimulator.rightClickBlock(
++			new BlockHitResult(hit, Direction.UP, pos, false));
++		return true;
++	}
++	
++	private static int find(Item item)
++	{
++		return InventoryUtils.indexOf(s -> s.is(item), 9);
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/AutoLungeHack.java b/src/main/java/net/wurstclient/hacks/AutoLungeHack.java
 new file mode 100644
 index 0000000..3bf3c44
@@ -866,14 +1129,15 @@ index 0b5dda7..55766ab 100644
  		if(axe != -1 && target instanceof LivingEntity le && le.isBlocking())
  		{
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index 29d8e1b..66b750e 100644
+index 29d8e1b..f0d19e2 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -91,6 +91,9 @@
+@@ -91,6 +91,10 @@
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
    "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
 +  "description.wurst.hack.elytramace": "Swaps elytra for a chestplate mid-dive and smashes with a mace.",
++  "description.wurst.hack.autodtap": "Places and hits two end crystals in a row next to a player.",
 +  "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
 +  "description.wurst.hack.pearltag": "Throws a pearl at a nearby player, with an optional mace follow-up.",
    "description.wurst.hack.reachswap": "Spear, axe, mace swap sequence on a key press.",
