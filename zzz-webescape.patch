@@ -1,0 +1,145 @@
+diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
+index e02663c..c0c9269 100644
+--- a/src/main/java/net/wurstclient/hack/HackList.java
++++ b/src/main/java/net/wurstclient/hack/HackList.java
+@@ -178,6 +178,7 @@ public final class HackList implements UpdateListener
+ 	public final AutoDTapHack autoDTapHack = new AutoDTapHack();
+ 	public final AutoWebHack autoWebHack = new AutoWebHack();
+ 	public final CartComboHack cartComboHack = new CartComboHack();
++	public final WebEscapeHack webEscapeHack = new WebEscapeHack();
+ 	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
+ 	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
+ 	public final PearlTagHack pearlTagHack = new PearlTagHack();
+diff --git a/src/main/java/net/wurstclient/hacks/WebEscapeHack.java b/src/main/java/net/wurstclient/hacks/WebEscapeHack.java
+new file mode 100644
+index 0000000..68b92b5
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/WebEscapeHack.java
+@@ -0,0 +1,115 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.level.ClipContext;
++import net.minecraft.world.level.block.Blocks;
++import net.minecraft.world.phys.AABB;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.HitResult;
++import net.minecraft.world.phys.Vec3;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.util.InventoryUtils;
++
++/** Breaks the cobweb you are stuck in with water, then takes the water back. */
++public final class WebEscapeHack extends MacroHack
++{
++	private final SliderSetting delay =
++		delaySetting("Delay before water", 0.15);
++	private final SliderSetting pickupDelay =
++		delaySetting("Delay before picking water up", 0.4);
++	private final CheckboxSetting pickUp =
++		new CheckboxSetting("Pick water back up", true);
++	
++	private int cooldown;
++	private BlockPos water;
++	
++	public WebEscapeHack()
++	{
++		super("WebEscape");
++		addSetting(delay);
++		addSetting(pickUp);
++		addSetting(pickupDelay);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		cooldown = 0;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		if(cooldown > 0)
++			cooldown--;
++		
++		if(!idle || cooldown > 0 || MC.screen != null || !isInWeb())
++			return;
++		
++		int bucket =
++			InventoryUtils.indexOf(s -> s.is(Items.WATER_BUCKET), 9);
++		if(bucket == -1)
++			return;
++		
++		cooldown = 20;
++		float yaw = MC.player.getYRot();
++		float pitch = MC.player.getXRot();
++		
++		begin();
++		step(delay, () -> place(bucket));
++		
++		if(pickUp.isChecked())
++			step(pickupDelay, () -> collect(bucket));
++		
++		stepTicks(1, () -> {
++			MC.player.setYRot(yaw);
++			MC.player.setXRot(pitch);
++			return true;
++		});
++	}
++	
++	private boolean isInWeb()
++	{
++		AABB box = MC.player.getBoundingBox().deflate(0.001);
++		return BlockPos.betweenClosedStream(box)
++			.anyMatch(p -> MC.level.getBlockState(p).is(Blocks.COBWEB));
++	}
++	
++	/** Pours the bucket straight down, onto the web or the floor. */
++	private boolean place(int slot)
++	{
++		if(!isInWeb() || !select(slot))
++			return false;
++		
++		Vec3 eyes = MC.player.getEyePosition();
++		BlockHitResult hit = MC.level.clip(new ClipContext(eyes,
++			eyes.add(0, -4.5, 0), ClipContext.Block.OUTLINE,
++			ClipContext.Fluid.NONE, MC.player));
++		if(hit.getType() != HitResult.Type.BLOCK)
++			return false;
++		
++		water = hit.getBlockPos().relative(hit.getDirection());
++		MC.player.setXRot(90);
++		MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++		return true;
++	}
++	
++	/** The slot now holds the empty bucket. */
++	private boolean collect(int slot)
++	{
++		if(!MC.level.getFluidState(water).isSource() || !select(slot)
++			|| !MC.player.getMainHandItem().is(Items.BUCKET))
++			return true;
++		
++		PearlTagHack.look(
++			Vec3.atCenterOf(water).subtract(MC.player.getEyePosition()));
++		MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++		return true;
++	}
++}
+diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
+index aab568c..dc5abc0 100644
+--- a/src/main/resources/assets/wurst/translations/en_us.json
++++ b/src/main/resources/assets/wurst/translations/en_us.json
+@@ -93,6 +93,7 @@
+   "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
+   "description.wurst.hack.elytramace": "Swaps elytra for a chestplate mid-dive and smashes with a mace.",
+   "description.wurst.hack.autoweb": "Places a cobweb at a nearby player's feet.",
++  "description.wurst.hack.webescape": "Uses a water bucket to get out of cobwebs.",
+   "description.wurst.hack.cartcombo": "TNT minecart combos with a Flame bow or a crossbow.",
+   "description.wurst.hack.autodtap": "Places and hits two end crystals in a row next to a player.",
+   "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
