@@ -10,6 +10,63 @@ index e02663c..c0c9269 100644
  	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
  	public final ElytraMaceHack elytraMaceHack = new ElytraMaceHack();
  	public final PearlTagHack pearlTagHack = new PearlTagHack();
+diff --git a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
+index 54f6818..6473439 100644
+--- a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
++++ b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
+@@ -24,6 +24,8 @@ import net.minecraft.world.item.Items;
+ import net.minecraft.world.level.block.Blocks;
+ import net.minecraft.world.level.block.RespawnAnchorBlock;
+ import net.minecraft.world.phys.AABB;
++import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.HitResult;
+ import net.minecraft.world.phys.Vec3;
+ import net.wurstclient.settings.TextFieldSetting;
+ import net.wurstclient.util.text.WText;
+@@ -296,7 +298,14 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 	
+ 	private void placeStage()
+ 	{
+-		for(Entity target : getNearbyTargets())
++		ArrayList<Entity> targets = getNearbyTargets();
++		if(targets.isEmpty())
++		{
++			placeAtCrosshair();
++			return;
++		}
++		
++		for(Entity target : targets)
+ 		{
+ 			ArrayList<BlockPos> placed =
+ 				placeAnchorsNear(new ArrayList<>(List.of(target)));
+@@ -311,6 +320,27 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+ 		stage = null;
+ 	}
+ 	
++	/** With nobody in range, the anchor goes where you are looking. */
++	private void placeAtCrosshair()
++	{
++		stage = null;
++		
++		HitResult result = MC.player.pick(range.getValue(), 0, false);
++		if(!(result instanceof BlockHitResult hit)
++			|| result.getType() != HitResult.Type.BLOCK)
++			return;
++		
++		BlockPos pos = hit.getBlockPos().relative(hit.getDirection());
++		if(!BlockUtils.getState(pos).canBeReplaced()
++			|| new AABB(pos).intersects(MC.player.getBoundingBox())
++			|| !placeAnchor(pos))
++			return;
++		
++		swingHand.swing(InteractionHand.MAIN_HAND);
++		anchorPos = pos;
++		next(Stage.CHARGE, chargeWait);
++	}
++	
+ 	private void chargeStage()
+ 	{
+ 		if(BlockUtils.getBlock(anchorPos) != Blocks.RESPAWN_ANCHOR
 diff --git a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java b/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
 index 27bddb1..d827a5e 100644
 --- a/src/main/java/net/wurstclient/hacks/AutoDTapHack.java
@@ -184,6 +241,157 @@ index 27bddb1..d827a5e 100644
  		
  		return EntityUtils.getMeleeAttackableEntities()
  			.filter(e -> e instanceof Player p && (names.isEmpty()
+diff --git a/src/main/java/net/wurstclient/hacks/CartComboHack.java b/src/main/java/net/wurstclient/hacks/CartComboHack.java
+index 3aa5428..4433ecb 100644
+--- a/src/main/java/net/wurstclient/hacks/CartComboHack.java
++++ b/src/main/java/net/wurstclient/hacks/CartComboHack.java
+@@ -20,6 +20,7 @@ import net.minecraft.world.item.enchantment.EnchantmentHelper;
+ import net.minecraft.world.item.enchantment.Enchantments;
+ import net.minecraft.world.phys.AABB;
+ import net.minecraft.world.phys.BlockHitResult;
++import net.minecraft.world.phys.HitResult;
+ import net.minecraft.world.phys.Vec3;
+ import net.wurstclient.mixinterface.IKeyMapping;
+ import net.wurstclient.settings.SliderSetting;
+@@ -121,17 +122,36 @@ public final class CartComboHack extends MacroHack
+ 			return;
+ 		}
+ 		
++		// with nobody around, use the block being looked at
+ 		Entity target = findPlayer();
+-		if(target == null)
++		BlockPos rail =
++			target != null ? findRailSpot(target) : findCrosshairSpot();
++		if(rail == null)
++		{
++			ChatUtils.message("CartCombo: no place for a rail there.");
+ 			return;
++		}
+ 		
+ 		if(bowPressed)
+-			instaCart(target);
++			instaCart(rail);
+ 		else
+-			crossbowCart(target);
++			crossbowCart(rail);
++	}
++	
++	private BlockPos findCrosshairSpot()
++	{
++		HitResult result = MC.player.pick(REACH, 0, false);
++		if(!(result instanceof BlockHitResult hit)
++			|| result.getType() != HitResult.Type.BLOCK)
++			return null;
++		
++		BlockPos pos = hit.getBlockPos().relative(hit.getDirection());
++		boolean tooClose = MC.player.position()
++			.distanceTo(Vec3.atBottomCenterOf(pos)) < MIN_SELF_DISTANCE;
++		return isFreeOnSolid(pos) && !tooClose ? pos : null;
+ 	}
+ 	
+-	private void instaCart(Entity target)
++	private void instaCart(BlockPos rail)
+ 	{
+ 		int bow = InventoryUtils.indexOf(this::isFlameBow, 9);
+ 		if(bow == -1 || InventoryUtils.indexOf(Items.ARROW) == -1)
+@@ -140,13 +160,6 @@ public final class CartComboHack extends MacroHack
+ 			return;
+ 		}
+ 		
+-		BlockPos rail = findRailSpot(target);
+-		if(rail == null)
+-		{
+-			noSpot();
+-			return;
+-		}
+-		
+ 		// the cart has to exist before the arrow gets there
+ 		int needed = ticks(railDelay) + ticks(cartDelay) + ticks(margin);
+ 		ArrowAim.Shot shot = aimAt(rail, needed);
+@@ -181,7 +194,7 @@ public final class CartComboHack extends MacroHack
+ 		step(oneTick(), () -> true);
+ 	}
+ 	
+-	private void crossbowCart(Entity target)
++	private void crossbowCart(BlockPos rail)
+ 	{
+ 		int crossbow = InventoryUtils.indexOf(s -> s.is(Items.CROSSBOW)
+ 			&& CrossbowItem.isCharged(s), 9);
+@@ -193,13 +206,6 @@ public final class CartComboHack extends MacroHack
+ 			return;
+ 		}
+ 		
+-		BlockPos rail = findRailSpot(target);
+-		if(rail == null)
+-		{
+-			noSpot();
+-			return;
+-		}
+-		
+ 		ArrowAim.Shot shot =
+ 			ArrowAim.solve(horizontal(rail), height(rail), CROSSBOW_SPEED, 0,
+ 				false);
+@@ -231,11 +237,6 @@ public final class CartComboHack extends MacroHack
+ 		step(oneTick(), () -> true);
+ 	}
+ 	
+-	private static void noSpot()
+-	{
+-		ChatUtils.message("CartCombo: no place for a rail next to them.");
+-	}
+-	
+ 	private boolean placeRail(BlockPos rail)
+ 	{
+ 		return rightClick(rail.below(), top(rail.below()), find(Items.RAIL));
+diff --git a/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java b/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
+index 5c1e135..48e654f 100644
+--- a/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
++++ b/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
+@@ -38,6 +38,8 @@ public final class ElytraMaceHack extends MacroHack
+ 		new CheckboxSetting("Aim at target", true);
+ 	private final CheckboxSetting stunSlam = new CheckboxSetting(
+ 		"Stun slam shields", "Hits a blocking target with an axe first.", true);
++	private final CheckboxSetting mobs =
++		new CheckboxSetting("Include mobs", false);
+ 	private final CheckboxSetting reEquip =
+ 		new CheckboxSetting("Re-equip elytra after", true);
+ 	
+@@ -56,6 +58,7 @@ public final class ElytraMaceHack extends MacroHack
+ 		addSetting(swapDistance);
+ 		addSetting(aim);
+ 		addSetting(stunSlam);
++		addSetting(mobs);
+ 		addSetting(reEquip);
+ 	}
+ 	
+@@ -121,7 +124,7 @@ public final class ElytraMaceHack extends MacroHack
+ 		
+ 		if(!swapped)
+ 		{
+-			target = findPlayerBelow();
++			target = findTargetBelow();
+ 			double range = swapDistance.getValue();
+ 			if(target != null
+ 				&& EntityUtils.distanceToHitboxSq(target) <= range * range)
+@@ -171,13 +174,15 @@ public final class ElytraMaceHack extends MacroHack
+ 		return true;
+ 	}
+ 	
+-	private Entity findPlayerBelow()
++	private Entity findTargetBelow()
+ 	{
+ 		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
+ 		
+ 		return EntityUtils.getMeleeAttackableEntities()
+-			.filter(e -> e instanceof Player p && (names.isEmpty()
+-				|| names.contains(p.getName().getString().toLowerCase())))
++			.filter(e -> e instanceof Player p
++				? names.isEmpty()
++					|| names.contains(p.getName().getString().toLowerCase())
++				: mobs.isChecked() && e instanceof LivingEntity)
+ 			.filter(e -> e.getY() < MC.player.getY())
+ 			.min(Comparator
+ 				.comparingDouble(EntityUtils::distanceToHitboxSq))
 diff --git a/src/main/java/net/wurstclient/hacks/WebEscapeHack.java b/src/main/java/net/wurstclient/hacks/WebEscapeHack.java
 new file mode 100644
 index 0000000..68b92b5
