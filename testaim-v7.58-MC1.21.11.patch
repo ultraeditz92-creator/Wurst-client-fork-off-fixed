@@ -136,21 +136,20 @@ index d8a0ee1..fd23fcf 100644
  	public final ThrowHack throwHack = new ThrowHack();
  	public final TillauraHack tillauraHack = new TillauraHack();
 diff --git a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
-index 21b0edf..104b636 100644
+index 21b0edf..54f6818 100644
 --- a/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
 +++ b/src/main/java/net/wurstclient/hacks/AnchorAuraHack.java
-@@ -25,6 +25,10 @@ import net.minecraft.world.level.block.Blocks;
+@@ -25,6 +25,9 @@ import net.minecraft.world.level.block.Blocks;
  import net.minecraft.world.level.block.RespawnAnchorBlock;
  import net.minecraft.world.phys.AABB;
  import net.minecraft.world.phys.Vec3;
-+import com.mojang.blaze3d.platform.InputConstants;
 +import net.wurstclient.settings.TextFieldSetting;
 +import net.wurstclient.util.text.WText;
 +import java.util.List;
  import net.wurstclient.Category;
  import net.wurstclient.SearchTags;
  import net.wurstclient.events.UpdateListener;
-@@ -66,6 +70,40 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -66,6 +69,40 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  	private final SwingHandSetting swingHand =
  		new SwingHandSetting(this, SwingHand.CLIENT);
  	
@@ -163,8 +162,8 @@ index 21b0edf..104b636 100644
 +	
 +	private final TextFieldSetting triggerKey = new TextFieldSetting(
 +		"Trigger key", WText.literal(
-+			"A keyboard key name, e.g. key.keyboard.left.shift or key.keyboard.v"),
-+		"key.keyboard.left.shift", AnchorAuraHack::isKeyboardKey);
++			"A key like key.keyboard.left.shift or key.mouse.4"),
++		"key.keyboard.left.shift", MacroHack::isValidKey);
 +	
 +	private final SliderSetting placeWait = new SliderSetting(
 +		"Delay before placing", 0.1, 0, 2, 0.05, ValueDisplay.DECIMAL.withSuffix(" s"));
@@ -191,7 +190,7 @@ index 21b0edf..104b636 100644
  	private final TakeItemsFromSetting takeItemsFrom =
  		TakeItemsFromSetting.withoutHands(this, TakeItemsFrom.INVENTORY);
  	
-@@ -78,11 +116,19 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -78,11 +115,19 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  		
  		setCategory(Category.COMBAT);
  		addSetting(range);
@@ -211,7 +210,7 @@ index 21b0edf..104b636 100644
  		
  		entityFilters.forEach(this::addSetting);
  	}
-@@ -90,6 +136,10 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -90,6 +135,10 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  	@Override
  	protected void onEnable()
  	{
@@ -222,7 +221,7 @@ index 21b0edf..104b636 100644
  		EVENTS.add(UpdateListener.class, this);
  	}
  	
-@@ -107,6 +157,22 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -107,6 +156,22 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  		{
  			ChatUtils.error("Respawn anchors don't explode in this dimension.");
  			setEnabled(false);
@@ -245,32 +244,17 @@ index 21b0edf..104b636 100644
  		}
  		
  		ArrayList<BlockPos> anchors = getNearbyAnchors();
-@@ -151,6 +217,157 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -151,6 +216,142 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  		}
  	}
  	
-+	private static boolean isKeyboardKey(String name)
-+	{
-+		try
-+		{
-+			return InputConstants.getKey(name)
-+				.getType() == InputConstants.Type.KEYSYM;
-+			
-+		}catch(IllegalArgumentException e)
-+		{
-+			return false;
-+		}
-+	}
-+	
 +	/**
 +	 * Returns true once per key press. While sneaking, right-clicking doesn't
 +	 * use an anchor, so the press is held until sneaking ends.
 +	 */
 +	private boolean consumeKeyPress()
 +	{
-+		int code = InputConstants.getKey(triggerKey.getValue()).getValue();
-+		boolean down = MC.screen == null
-+			&& InputConstants.isKeyDown(MC.getWindow(), code);
++		boolean down = MacroHack.isDown(triggerKey);
 +		
 +		if(down && !keyWasDown)
 +			pendingTicks = 40;
@@ -403,7 +387,7 @@ index 21b0edf..104b636 100644
  	private ArrayList<BlockPos> placeAnchorsNear(ArrayList<Entity> targets)
  	{
  		ArrayList<BlockPos> newAnchors = new ArrayList<>();
-@@ -332,7 +549,7 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -332,7 +533,7 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  		
  		stream = entityFilters.applyTo(stream);
  		
@@ -412,7 +396,7 @@ index 21b0edf..104b636 100644
  			.collect(Collectors.toCollection(ArrayList::new));
  	}
  	
-@@ -392,4 +609,12 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
+@@ -392,4 +593,12 @@ public final class AnchorAuraHack extends Hack implements UpdateListener
  		return MC.player.isShiftKeyDown()
  			|| WURST.getHax().sneakHack.isEnabled();
  	}
@@ -742,10 +726,10 @@ index 3d0533b..97f34c3 100644
  			stream.min(priority.getComparator(aimAt::getAimPoint)).orElse(null);
 diff --git a/src/main/java/net/wurstclient/hacks/MacroHack.java b/src/main/java/net/wurstclient/hacks/MacroHack.java
 new file mode 100644
-index 0000000..681c59c
+index 0000000..ce565c2
 --- /dev/null
 +++ b/src/main/java/net/wurstclient/hacks/MacroHack.java
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,197 @@
 +/*
 + * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
 + */
@@ -754,6 +738,8 @@ index 0000000..681c59c
 +import java.util.ArrayDeque;
 +import java.util.Comparator;
 +import java.util.function.BooleanSupplier;
++
++import org.lwjgl.glfw.GLFW;
 +
 +import com.mojang.blaze3d.platform.InputConstants;
 +
@@ -790,7 +776,7 @@ index 0000000..681c59c
 +	static TextFieldSetting keySetting(String name, String defaultKey)
 +	{
 +		return new TextFieldSetting(name,
-+			WText.literal("A key name like key.keyboard.l. Empty = unbound."),
++			WText.literal("A key like key.keyboard.l or key.mouse.4. Empty = unbound."),
 +			defaultKey, MacroHack::isValidKey);
 +	}
 +	
@@ -800,15 +786,16 @@ index 0000000..681c59c
 +			ValueDisplay.DECIMAL.withSuffix(" s"));
 +	}
 +	
-+	private static boolean isValidKey(String name)
++	static boolean isValidKey(String name)
 +	{
 +		if(name.isEmpty())
 +			return true;
 +		
 +		try
 +		{
-+			return InputConstants.getKey(name)
-+				.getType() == InputConstants.Type.KEYSYM;
++			InputConstants.Type type = InputConstants.getKey(name).getType();
++			return type == InputConstants.Type.KEYSYM
++				|| type == InputConstants.Type.MOUSE;
 +			
 +		}catch(IllegalArgumentException e)
 +		{
@@ -818,9 +805,15 @@ index 0000000..681c59c
 +	
 +	static boolean isDown(TextFieldSetting key)
 +	{
-+		return !key.getValue().isEmpty() && MC.screen == null
-+			&& InputConstants.isKeyDown(MC.getWindow(),
-+				InputConstants.getKey(key.getValue()).getValue());
++		if(key.getValue().isEmpty() || MC.screen != null)
++			return false;
++		
++		InputConstants.Key input = InputConstants.getKey(key.getValue());
++		if(input.getType() == InputConstants.Type.MOUSE)
++			return GLFW.glfwGetMouseButton(MC.getWindow().handle(),
++				input.getValue()) == GLFW.GLFW_PRESS;
++		
++		return InputConstants.isKeyDown(MC.getWindow(), input.getValue());
 +	}
 +	
 +	@Override
