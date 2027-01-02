@@ -1,0 +1,327 @@
+diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
+index fd23fcf..e719693 100644
+--- a/src/main/java/net/wurstclient/hack/HackList.java
++++ b/src/main/java/net/wurstclient/hack/HackList.java
+@@ -175,6 +175,7 @@ public final class HackList implements UpdateListener
+ 	public final SpiderHack spiderHack = new SpiderHack();
+ 	public final StepHack stepHack = new StepHack();
+ 	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
++	public final PearlTagHack pearlTagHack = new PearlTagHack();
+ 	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
+ 	public final StunSlamHack stunSlamHack = new StunSlamHack();
+ 	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
+diff --git a/src/main/java/net/wurstclient/hacks/MacroHack.java b/src/main/java/net/wurstclient/hacks/MacroHack.java
+index ce565c2..d68237e 100644
+--- a/src/main/java/net/wurstclient/hacks/MacroHack.java
++++ b/src/main/java/net/wurstclient/hacks/MacroHack.java
+@@ -153,6 +153,11 @@ abstract class MacroHack extends Hack implements HandleInputListener
+ 		steps.add(new Step(ticks, action));
+ 	}
+ 	
++	final void stepTicks(int ticks, BooleanSupplier action)
++	{
++		steps.add(new Step(ticks, action));
++	}
++	
+ 	/** Goes back to whatever was held before the combo. */
+ 	private void finish()
+ 	{
+diff --git a/src/main/java/net/wurstclient/hacks/PearlAim.java b/src/main/java/net/wurstclient/hacks/PearlAim.java
+new file mode 100644
+index 0000000..1263265
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/PearlAim.java
+@@ -0,0 +1,69 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.world.phys.Vec3;
++
++/** Pure ender pearl ballistics. Units are blocks and ticks. */
++final class PearlAim
++{
++	private static final double SPEED = 1.5;
++	private static final double GRAVITY = 0.03;
++	private static final double DRAG = 0.99;
++	private static final double MAX_MISS = 0.6;
++	
++	private PearlAim()
++	{}
++	
++	static Vec3 solve(Vec3 start, Vec3 ownVelocity, Vec3 target,
++		Vec3 targetVelocity, boolean targetAirborne)
++	{
++		Vec3 aim = target.subtract(start);
++		
++		for(int i = 0; i < 20; i++)
++		{
++			Vec3 pearl = start;
++			Vec3 velocity = aim.normalize().scale(SPEED).add(ownVelocity);
++			Vec3 pos = target;
++			Vec3 motion = targetVelocity;
++			Vec3 bestError = null;
++			
++			for(int tick = 0; tick < 40; tick++)
++			{
++				velocity = velocity.subtract(0, GRAVITY, 0).scale(DRAG);
++				Vec3 next = pearl.add(velocity);
++				
++				if(targetAirborne)
++					motion = new Vec3(motion.x, (motion.y - 0.08) * 0.98,
++						motion.z);
++				else
++					motion = new Vec3(motion.x, 0, motion.z);
++				Vec3 nextPos = pos.add(motion);
++				
++				// closest approach between two points moving during a tick
++				Vec3 from = pos.subtract(pearl);
++				Vec3 step = nextPos.subtract(next).subtract(from);
++				double length = step.lengthSqr();
++				double t = length < 1e-9 ? 0
++					: Math.clamp(-from.dot(step) / length, 0, 1);
++				Vec3 error = from.add(step.scale(t));
++				
++				if(bestError == null
++					|| error.lengthSqr() < bestError.lengthSqr())
++					bestError = error;
++				
++				pearl = next;
++				pos = nextPos;
++			}
++			
++			if(bestError.length() <= MAX_MISS)
++				return aim;
++			
++			aim = aim.normalize().scale(start.distanceTo(target))
++				.add(bestError);
++		}
++		
++		return null;
++	}
++}
+diff --git a/src/main/java/net/wurstclient/hacks/PearlTagHack.java b/src/main/java/net/wurstclient/hacks/PearlTagHack.java
+new file mode 100644
+index 0000000..4ebe6cd
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/PearlTagHack.java
+@@ -0,0 +1,206 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import java.util.Comparator;
++import java.util.Set;
++
++import net.minecraft.util.Mth;
++import net.minecraft.world.InteractionHand;
++import net.minecraft.world.entity.Entity;
++import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.Items;
++import net.minecraft.world.item.MaceItem;
++import net.minecraft.world.phys.Vec3;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.SliderSetting.ValueDisplay;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.BlockUtils;
++import net.wurstclient.util.ChatUtils;
++import net.wurstclient.util.EntityUtils;
++import net.wurstclient.util.InventoryUtils;
++import net.wurstclient.util.RotationUtils;
++
++/** Throws a pearl at a nearby player and optionally follows up with a mace. */
++public final class PearlTagHack extends MacroHack
++{
++	private final TextFieldSetting key =
++		keySetting("Trigger key", "key.keyboard.m");
++	private final SliderSetting range = new SliderSetting("Range", 10, 3, 20,
++		0.5, ValueDisplay.DECIMAL);
++	private final SliderSetting aimHeight = new SliderSetting("Aim height",
++		"0 = feet, 1 = top of the hitbox.", 0.8, 0, 1, 0.05,
++		ValueDisplay.PERCENTAGE);
++	private final CheckboxSetting autoMace =
++		new CheckboxSetting("Auto mace", true);
++	private final CheckboxSetting smashOnly =
++		new CheckboxSetting("Mace only as smash hit",
++			"Waits until you have fallen 1.5 blocks before hitting.", true);
++	private final SliderSetting backDelay =
++		delaySetting("Delay before swapping back", 0.1);
++	
++	private boolean wasDown;
++	private Entity target;
++	private Vec3 lastPos;
++	private int ticksLeft;
++	private boolean teleported;
++	
++	public PearlTagHack()
++	{
++		super("PearlTag");
++		addSetting(key);
++		addSetting(range);
++		addSetting(aimHeight);
++		addSetting(autoMace);
++		addSetting(smashOnly);
++		addSetting(backDelay);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle)
++			return;
++		
++		int pearl =
++			InventoryUtils.indexOf(s -> s.is(Items.ENDER_PEARL), 9);
++		if(pearl == -1 || MC.player.getCooldowns()
++			.isOnCooldown(MC.player.getInventory().getItem(pearl)))
++			return;
++		
++		target = findPlayer();
++		if(target == null)
++			return;
++		
++		Vec3 aim = solveAim(target);
++		if(aim == null)
++		{
++			ChatUtils.message("PearlTag: no throw reaches that player.");
++			return;
++		}
++		
++		begin();
++		step(null, () -> throwPearl(pearl, aim));
++		
++		if(!autoMace.isChecked())
++		{
++			step(backDelay, () -> true);
++			return;
++		}
++		
++		lastPos = MC.player.position();
++		teleported = false;
++		ticksLeft = 60;
++		stepTicks(1, this::followUp);
++	}
++	
++	private Entity findPlayer()
++	{
++		Set<String> names = WURST.getHax().testAimHack.getTargetNames();
++		double maxSq = range.getValueSq();
++		
++		return EntityUtils.getMeleeAttackableEntities()
++			.filter(e -> e instanceof Player p && (names.isEmpty()
++				|| names.contains(p.getName().getString().toLowerCase())))
++			.filter(e -> EntityUtils.distanceToHitboxSq(e) <= maxSq)
++			.filter(e -> BlockUtils.hasLineOfSight(aimPoint(e)))
++			.min(Comparator.comparingDouble(
++				e -> RotationUtils.getAngleToLookVec(aimPoint(e))))
++			.orElse(null);
++	}
++	
++	private Vec3 aimPoint(Entity e)
++	{
++		return e.position().add(0, e.getBbHeight() * aimHeight.getValue(), 0);
++	}
++	
++	private boolean throwPearl(int slot, Vec3 aim)
++	{
++		if(!select(slot))
++			return false;
++		
++		look(aim);
++		MC.gameMode.useItem(MC.player, InteractionHand.MAIN_HAND);
++		MC.player.swing(InteractionHand.MAIN_HAND);
++		return true;
++	}
++	
++	/** Runs once per tick until the mace hit lands or time runs out. */
++	private boolean followUp()
++	{
++		if(!target.isAlive() || --ticksLeft <= 0)
++			return false;
++		
++		Vec3 pos = MC.player.position();
++		if(!teleported && pos.distanceTo(lastPos) > 2.5)
++		{
++			teleported = true;
++			ticksLeft = 30;
++		}
++		lastPos = pos;
++		
++		int mace = InventoryUtils
++			.indexOf(s -> s.getItem() instanceof MaceItem, 9);
++		if(mace == -1)
++			return false;
++		
++		if(teleported)
++		{
++			select(mace);
++			look(aimPoint(target).subtract(MC.player.getEyePosition()));
++			
++			boolean falling =
++				!smashOnly.isChecked() || MC.player.fallDistance > 1.5;
++			if(falling && EntityUtils.distanceToHitboxSq(target) <= 9)
++			{
++				attack(target);
++				step(backDelay, () -> true);
++				return true;
++			}
++		}
++		
++		stepTicks(1, this::followUp);
++		return true;
++	}
++	
++	private static void look(Vec3 direction)
++	{
++		float yaw =
++			(float)Math.toDegrees(Math.atan2(-direction.x, direction.z));
++		float pitch = (float)-Math.toDegrees(Math.atan2(direction.y,
++			Math.hypot(direction.x, direction.z)));
++		
++		float oldYaw = MC.player.getYRot();
++		MC.player.setYRot(oldYaw + Mth.wrapDegrees(yaw - oldYaw));
++		MC.player.setXRot(pitch);
++	}
++	
++	/**
++	 * Finds a look direction whose pearl path meets the moving target, or
++	 * null if none does.
++	 */
++	private Vec3 solveAim(Entity e)
++	{
++		Vec3 start = MC.player.getEyePosition().subtract(0, 0.1, 0);
++		Vec3 own = MC.player.getDeltaMovement();
++		if(MC.player.onGround())
++			own = new Vec3(own.x, 0, own.z);
++		
++		Vec3 velocity =
++			new Vec3(e.getX() - e.xo, e.getY() - e.yo, e.getZ() - e.zo);
++		
++		return PearlAim.solve(start, own, aimPoint(e), velocity,
++			!e.onGround());
++	}
++}
+diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
+index 29d8e1b..e8f5585 100644
+--- a/src/main/resources/assets/wurst/translations/en_us.json
++++ b/src/main/resources/assets/wurst/translations/en_us.json
+@@ -91,6 +91,7 @@
+   "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
+   "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
+   "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
++  "description.wurst.hack.pearltag": "Throws a pearl at a nearby player, with an optional mace follow-up.",
+   "description.wurst.hack.reachswap": "Spear, axe, mace swap sequence on a key press.",
+   "description.wurst.hack.stunslam": "Axe then mace on a key press.",
+   "description.wurst.hack.swapbinds": "Up to 10 attribute swap keys.",
