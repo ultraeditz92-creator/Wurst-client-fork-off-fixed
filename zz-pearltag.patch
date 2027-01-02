@@ -1,15 +1,116 @@
 diff --git a/src/main/java/net/wurstclient/hack/HackList.java b/src/main/java/net/wurstclient/hack/HackList.java
-index fd23fcf..e719693 100644
+index fd23fcf..c3cc3c5 100644
 --- a/src/main/java/net/wurstclient/hack/HackList.java
 +++ b/src/main/java/net/wurstclient/hack/HackList.java
-@@ -175,6 +175,7 @@ public final class HackList implements UpdateListener
+@@ -175,6 +175,8 @@ public final class HackList implements UpdateListener
  	public final SpiderHack spiderHack = new SpiderHack();
  	public final StepHack stepHack = new StepHack();
  	public final PearlCatchHack pearlCatchHack = new PearlCatchHack();
++	public final AutoLungeHack autoLungeHack = new AutoLungeHack();
 +	public final PearlTagHack pearlTagHack = new PearlTagHack();
  	public final ReachSwapHack reachSwapHack = new ReachSwapHack();
  	public final StunSlamHack stunSlamHack = new StunSlamHack();
  	public final SwapBindsHack swapBindsHack = new SwapBindsHack();
+diff --git a/src/main/java/net/wurstclient/hacks/AutoLungeHack.java b/src/main/java/net/wurstclient/hacks/AutoLungeHack.java
+new file mode 100644
+index 0000000..3bf3c44
+--- /dev/null
++++ b/src/main/java/net/wurstclient/hacks/AutoLungeHack.java
+@@ -0,0 +1,94 @@
++/*
++ * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
++ */
++package net.wurstclient.hacks;
++
++import net.minecraft.core.registries.Registries;
++import net.minecraft.tags.ItemTags;
++import net.minecraft.world.item.ItemStack;
++import net.minecraft.world.item.enchantment.EnchantmentHelper;
++import net.minecraft.world.item.enchantment.Enchantments;
++import net.wurstclient.settings.CheckboxSetting;
++import net.wurstclient.settings.SliderSetting;
++import net.wurstclient.settings.TextFieldSetting;
++import net.wurstclient.util.InventoryUtils;
++
++/** Keeps lunge-swapping with a Lunge spear while a key is held. */
++public final class AutoLungeHack extends MacroHack
++{
++	private final TextFieldSetting key =
++		keySetting("Hold key", "key.keyboard.left.alt");
++	private final SliderSetting interval =
++		delaySetting("Time between lunges", 0.3);
++	private final CheckboxSetting emptyHand =
++		new CheckboxSetting("Rest on empty slot",
++			"An empty hand recharges the attack bar faster.", true);
++	
++	private boolean wasDown;
++	private int spear;
++	private int rest;
++	
++	public AutoLungeHack()
++	{
++		super("AutoLunge");
++		addSetting(key);
++		addSetting(interval);
++		addSetting(emptyHand);
++	}
++	
++	@Override
++	void rememberKeys()
++	{
++		wasDown = true;
++	}
++	
++	@Override
++	void checkKeys(boolean idle)
++	{
++		boolean down = isDown(key);
++		boolean pressed = down && !wasDown;
++		wasDown = down;
++		if(!pressed || !idle)
++			return;
++		
++		spear = InventoryUtils.indexOf(this::isLungeSpear, 9);
++		if(spear == -1)
++			return;
++		
++		rest = MC.player.getInventory().getSelectedSlot();
++		int empty = InventoryUtils.indexOf(ItemStack::isEmpty, 9);
++		if(emptyHand.isChecked() && empty != -1)
++			rest = empty;
++		
++		begin();
++		select(rest);
++		// one tick on the resting slot before the first swap
++		stepTicks(1, this::lunge);
++	}
++	
++	private boolean lunge()
++	{
++		if(!isDown(key))
++			return false;
++		
++		select(spear);
++		MC.startAttack();
++		stepTicks(1, () -> {
++			select(rest);
++			int ticks = (int)Math.round(interval.getValue() * 20);
++			stepTicks(Math.max(1, ticks - 1), this::lunge);
++			return true;
++		});
++		return true;
++	}
++	
++	private boolean isLungeSpear(ItemStack stack)
++	{
++		return stack.is(ItemTags.SPEARS) && MC.level.registryAccess()
++			.lookup(Registries.ENCHANTMENT)
++			.flatMap(registry -> registry.get(Enchantments.LUNGE))
++			.map(holder -> EnchantmentHelper
++				.getItemEnchantmentLevel(holder, stack))
++			.orElse(0) > 0;
++	}
++}
 diff --git a/src/main/java/net/wurstclient/hacks/MacroHack.java b/src/main/java/net/wurstclient/hacks/MacroHack.java
 index ce565c2..d68237e 100644
 --- a/src/main/java/net/wurstclient/hacks/MacroHack.java
@@ -314,14 +415,24 @@ index 0000000..4ebe6cd
 +	}
 +}
 diff --git a/src/main/resources/assets/wurst/translations/en_us.json b/src/main/resources/assets/wurst/translations/en_us.json
-index 29d8e1b..e8f5585 100644
+index 29d8e1b..0766149 100644
 --- a/src/main/resources/assets/wurst/translations/en_us.json
 +++ b/src/main/resources/assets/wurst/translations/en_us.json
-@@ -91,6 +91,7 @@
+@@ -91,6 +91,8 @@
    "description.wurst.hack.autoswim": "Triggers the swimming animation automatically.",
    "description.wurst.hack.autoswitch": "Switches the item in your hand all the time.\n\n§lProTip:§r Use this in combination with BuildRandom while having a lot of different colored wool or concrete blocks in your hotbar.",
    "description.wurst.hack.pearlcatch": "Looks up, throws a pearl and then a wind charge.",
++  "description.wurst.hack.autolunge": "Lunge-swaps with a Lunge spear while a key is held.",
 +  "description.wurst.hack.pearltag": "Throws a pearl at a nearby player, with an optional mace follow-up.",
    "description.wurst.hack.reachswap": "Spear, axe, mace swap sequence on a key press.",
    "description.wurst.hack.stunslam": "Axe then mace on a key press.",
    "description.wurst.hack.swapbinds": "Up to 10 attribute swap keys.",
+diff --git a/src/main/resources/wurst.accesswidener b/src/main/resources/wurst.accesswidener
+index 4c2e68c..f452273 100644
+--- a/src/main/resources/wurst.accesswidener
++++ b/src/main/resources/wurst.accesswidener
+@@ -45,3 +45,4 @@ accessible	field	net/minecraft/world/entity/Mob	DATA_MOB_FLAGS_ID	Lnet/minecraft
+ accessible	field	net/minecraft/world/entity/animal/goat/Goat	isLoweringHead	Z
+ accessible	field	net/minecraft/world/entity/monster/zombie/ZombifiedPiglin	SPEED_MODIFIER_ATTACKING_ID	Lnet/minecraft/resources/Identifier;
+ accessible	field	net/minecraft/world/level/chunk/PalettedContainer	data	Lnet/minecraft/world/level/chunk/PalettedContainer$Data;
++accessible	method	net/minecraft/client/Minecraft	startAttack	()Z
