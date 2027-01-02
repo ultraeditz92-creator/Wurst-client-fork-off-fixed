@@ -1203,16 +1203,17 @@ index 0000000..0b5dda7
 +}
 diff --git a/src/main/java/net/wurstclient/hacks/SwapBindsHack.java b/src/main/java/net/wurstclient/hacks/SwapBindsHack.java
 new file mode 100644
-index 0000000..e4250a6
+index 0000000..0d1332b
 --- /dev/null
 +++ b/src/main/java/net/wurstclient/hacks/SwapBindsHack.java
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,102 @@
 +/*
 + * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
 + */
 +package net.wurstclient.hacks;
 +
-+import net.wurstclient.settings.CheckboxSetting;
++import net.minecraft.world.InteractionHand;
++import net.wurstclient.settings.EnumSetting;
 +import net.wurstclient.settings.SliderSetting;
 +import net.wurstclient.settings.SliderSetting.ValueDisplay;
 +import net.wurstclient.settings.TextFieldSetting;
@@ -1226,16 +1227,15 @@ index 0000000..e4250a6
 +	private final SliderSetting[] backDelays = new SliderSetting[BINDS];
 +	private final boolean[] wasDown = new boolean[BINDS];
 +	
-+	private final SliderSetting range = new SliderSetting("Range", 3, 1, 6,
++	private final SliderSetting range = new SliderSetting("Left click range", 3, 1, 6,
 +		0.05, ValueDisplay.DECIMAL);
-+	private final CheckboxSetting doAttack =
-+		new CheckboxSetting("Attack after swapping", true);
++	@SuppressWarnings("unchecked")
++	private final EnumSetting<Click>[] clicks = new EnumSetting[BINDS];
 +	
 +	public SwapBindsHack()
 +	{
 +		super("SwapBinds");
 +		addSetting(range);
-+		addSetting(doAttack);
 +		
 +		for(int i = 0; i < BINDS; i++)
 +		{
@@ -1243,9 +1243,12 @@ index 0000000..e4250a6
 +			keys[i] = keySetting(n + " key", "");
 +			slots[i] = new SliderSetting(n + " slot", 1, 1, 9, 1,
 +				ValueDisplay.INTEGER);
++			clicks[i] = new EnumSetting<>(n + " click", Click.values(),
++				Click.LEFT);
 +			backDelays[i] = delaySetting(n + " swap back after", 0);
 +			addSetting(keys[i]);
 +			addSetting(slots[i]);
++			addSetting(clicks[i]);
 +			addSetting(backDelays[i]);
 +		}
 +	}
@@ -1269,17 +1272,40 @@ index 0000000..e4250a6
 +				continue;
 +			
 +			int slot = slots[i].getValueI() - 1;
++			Click click = clicks[i].getSelected();
 +			var target = findTarget(range.getValue());
 +			
 +			idle = false;
 +			begin();
 +			step(null, () -> {
 +				select(slot);
-+				if(doAttack.isChecked())
-+					attack(target);
++				if(click == Click.LEFT && !attack(target))
++					MC.player.swing(InteractionHand.MAIN_HAND);
++				if(click == Click.RIGHT)
++					MC.startUseItem();
 +				return true;
 +			});
 +			step(backDelays[i], () -> true);
++		}
++	}
++	
++	private enum Click
++	{
++		NONE("None"),
++		LEFT("Left click"),
++		RIGHT("Right click");
++		
++		private final String name;
++		
++		private Click(String name)
++		{
++			this.name = name;
++		}
++		
++		@Override
++		public String toString()
++		{
++			return name;
 +		}
 +	}
 +}
