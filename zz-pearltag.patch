@@ -114,10 +114,10 @@ index 0000000..3bf3c44
 +}
 diff --git a/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java b/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
 new file mode 100644
-index 0000000..437a852
+index 0000000..5c1e135
 --- /dev/null
 +++ b/src/main/java/net/wurstclient/hacks/ElytraMaceHack.java
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,201 @@
 +/*
 + * Addition on top of Wurst Client v7.58 (GPL-3.0), for anticheat testing.
 + */
@@ -130,7 +130,9 @@ index 0000000..437a852
 +import net.minecraft.world.InteractionHand;
 +import net.minecraft.world.entity.Entity;
 +import net.minecraft.world.entity.EquipmentSlot;
++import net.minecraft.world.entity.LivingEntity;
 +import net.minecraft.world.entity.player.Player;
++import net.minecraft.world.item.AxeItem;
 +import net.minecraft.world.item.Items;
 +import net.minecraft.world.item.MaceItem;
 +import net.wurstclient.settings.CheckboxSetting;
@@ -154,6 +156,8 @@ index 0000000..437a852
 +			ValueDisplay.DECIMAL);
 +	private final CheckboxSetting aim =
 +		new CheckboxSetting("Aim at target", true);
++	private final CheckboxSetting stunSlam = new CheckboxSetting(
++		"Stun slam shields", "Hits a blocking target with an axe first.", true);
 +	private final CheckboxSetting reEquip =
 +		new CheckboxSetting("Re-equip elytra after", true);
 +	
@@ -171,6 +175,7 @@ index 0000000..437a852
 +		addSetting(rocket);
 +		addSetting(swapDistance);
 +		addSetting(aim);
++		addSetting(stunSlam);
 +		addSetting(reEquip);
 +	}
 +	
@@ -263,6 +268,16 @@ index 0000000..437a852
 +		if(MC.player.fallDistance > 1.5
 +			&& EntityUtils.distanceToHitboxSq(target) <= 9)
 +		{
++			if(stunSlam.isChecked() && target instanceof LivingEntity living
++				&& living.isBlocking())
++			{
++				int axe = InventoryUtils
++					.indexOf(s -> s.getItem() instanceof AxeItem, 9);
++				if(select(axe))
++					attack(target);
++				select(findMace());
++			}
++			
 +			attack(target);
 +			// the elytra is now where the chestplate was
 +			if(reEquip.isChecked())
